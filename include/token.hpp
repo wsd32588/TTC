@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+enum class TokenKind : std::uint16_t {
+#define TOK(name) name,
+#define KEYWORD(name, str) name,
+#define SIGNAL(name, str) name,
+#include "def/tokens_kind.def"
+#undef TOK
+#undef KEYWORD
+#undef SIGNAL
+};
+
+struct Token {
+    TokenKind kind;
+    std::size_t offset;
+    std::size_t length;
+};
+
+constexpr std::string_view token_kind_name(TokenKind kind) noexcept {
+    switch (kind) {
+#define TOK(name) case TokenKind::name: return #name;
+#define KEYWORD(name, str) case TokenKind::name: return #name;
+#define SIGNAL(name, str) case TokenKind::name: return #name;
+#include "def/tokens_kind.def"
+#undef TOK
+#undef KEYWORD
+#undef SIGNAL
+    }
+    return "Unknown";
+}

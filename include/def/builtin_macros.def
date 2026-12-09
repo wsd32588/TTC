@@ -1,0 +1,6 @@
+BUILTIN_MACRO(File,       "__FILE__")
+BUILTIN_MACRO(Line,       "__LINE__")
+BUILTIN_MACRO(Date,       "__DATE__")
+BUILTIN_MACRO(Time,       "__TIME__")
+BUILTIN_MACRO(Ttc,        "__TTC__")         // 展开为 1
+BUILTIN_MACRO(TtcVersion, "__TTC_VERSION__") // 展开为 "0.1.0"
