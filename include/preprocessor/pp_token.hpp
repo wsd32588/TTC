@@ -1,16 +1,12 @@
 #pragma once
 
-#include "token.hpp"
 #include "file_id.hpp"
+#include "lexer/token.hpp"
 
 #include <cstdint>
 #include <string_view>
 
-// 单向共享链表，记录当前 Token 已经由哪些宏展开过（防 #define A A 死循环）
-struct HideNode {
-    std::string_view macro_name;
-    const HideNode* next{nullptr};
-};
+struct HideNode;
 
 struct PPToken {
     TokenKind kind{TokenKind::Invalid};

@@ -1,15 +1,19 @@
 #pragma once
 
-#include "arena.hpp"
-#include "macro_def.hpp"
+#include "lexer/lexer.hpp"
+#include "macro/detail/macro_def.hpp"
 #include "pp_token.hpp"
-#include "source_file.hpp"
-#include "lexer.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
+
+class Arena;
+class FileTable;
+class SourceFile;
 
 class Preprocessor {
 public:

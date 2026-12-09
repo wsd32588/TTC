@@ -1,6 +1,6 @@
 #include "token_dump.hpp"
 
-#include "lexer.hpp"
+#include "lexer/lexer.hpp"
 #include "preprocessor/preprocessor.hpp"
 #include "source_file.hpp"
 

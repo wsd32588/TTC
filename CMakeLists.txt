@@ -38,9 +38,10 @@ endif()
 
 add_executable(ttc
     src/main.cpp
+    src/cli/token_dump.cpp
     src/lexer/lexer.cpp
+    src/macro/macro.cpp
     src/source_file.cpp
-    src/token_dump.cpp
     src/preprocessor/preprocessor.cpp
 )
 target_include_directories(ttc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

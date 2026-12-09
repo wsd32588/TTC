@@ -1,6 +1,6 @@
 #pragma once
 
-#include "token.hpp"
+#include "lexer/token.hpp"
 
 #include <string_view>
 
