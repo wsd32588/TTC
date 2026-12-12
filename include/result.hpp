@@ -2,6 +2,7 @@
 
 #include <concepts>
 #include <functional>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -54,6 +55,10 @@ private:
 
     std::variant<T, ErrorTag> data_;
 };
+
+// 各模块共用返回类型，错误的来源和含义由 error_code 的类别决定。
+template <typename T>
+using CodeResult = Result<std::error_code, T>;
 
 // GNU 语句表达式允许宏在失败时从调用者返回，成功时产生一个值。
 #if defined(__GNUC__) || defined(__clang__)
