@@ -1,0 +1,20 @@
+CompileFlags:
+  Add:
+    - -Wunreachable-code-aggressive
+    - -Wconditional-uninitialized
+    - -Wimplicit-fallthrough
+    - -Wshadow-all
+    - -Wcomma
+    - -Wformat=2
+    - -Wextra-semi
+
+Diagnostics:
+  ClangTidy:
+    FastCheckFilter: Loose
+    Add:
+      - bugprone-*
+      - performance-*
+      - misc-redundant-expression
+      - misc-misplaced-const
+    Remove:
+      - bugprone-easily-swappable-parameters
