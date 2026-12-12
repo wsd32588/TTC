@@ -9,6 +9,7 @@ namespace {
 enum class Error { MissingOperand, MissingSemicolon };
 using PointerResult = Result<Error, int*>;
 using NumberResult = Result<Error, int>;
+using VoidResult = Result<Error, void>;
 
 struct Input {
     int* operand;
@@ -27,6 +28,9 @@ constexpr int* identity(int* ptr) {
 static_assert(!PointerResult::from_ptr(nullptr, Error::MissingOperand));
 static_assert(NumberResult::Ok(0).value() == 0);
 static_assert(NumberResult::Err(Error::MissingSemicolon).error() == Error::MissingSemicolon);
+static_assert(VoidResult::Ok().is_ok());
+constexpr auto failed_status = VoidResult::Err(Error::MissingOperand);
+static_assert(failed_status.error() == Error::MissingOperand);
 
 class ParseCategory final : public std::error_category {
 public:
