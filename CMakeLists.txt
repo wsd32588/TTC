@@ -20,7 +20,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # 统一严格编译警告（尽早拦截未定义行为与类型隐式截断）
-add_library(project_warnings INTERFACE)
+add_library(project_warnings INTERFACE
+        include/ast/stmt.hpp
+        include/parser/parser_error.hpp)
 if(MSVC)
     target_compile_options(project_warnings INTERFACE /W4 /permissive-)
 else()
@@ -46,3 +48,25 @@ add_executable(ttc
 )
 target_include_directories(ttc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc PRIVATE project_warnings)
+
+include(CTest)
+if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(test_arithmetic test/arithmetic.cpp)
+    target_include_directories(test_arithmetic PRIVATE include)
+    target_link_libraries(test_arithmetic PRIVATE project_warnings)
+    add_test(NAME arithmetic.boundaries COMMAND test_arithmetic)
+
+    add_executable(test_expressions
+        test/expressions.cpp
+        src/parser/parser.cpp
+        src/lexer/lexer.cpp
+        src/macro/macro.cpp
+        src/source_file.cpp
+        src/preprocessor/preprocessor.cpp
+    )
+    target_include_directories(test_expressions PRIVATE include)
+    target_link_libraries(test_expressions PRIVATE project_warnings)
+    # expr() 和 stack_eval() 暂时是私有方法，仅测试入口需要访问。
+    set_source_files_properties(test/expressions.cpp PROPERTIES COMPILE_OPTIONS -fno-access-control)
+    add_test(NAME arithmetic.expressions COMMAND test_expressions)
+endif()
