@@ -3,11 +3,11 @@
 #include "ast/order.hpp"
 #include "result.hpp"
 #include "parser/parser_error.hpp"
-#include "eval/evaluator.hpp"
+
 #include <charconv>
 #include <optional>
 #include <iostream>
-#include <memory_resource>
+
 std::optional<std::int64_t> to_number(std::string_view text) {
     if (text.empty()) {
         return std::nullopt;
@@ -48,8 +48,8 @@ CodeResult<Expr*> Parser::primary() noexcept {
     advance();
     return CodeResult<Expr*>::Ok(
         arena_.make<Expr>(Expr{
+            .integer_value = *value,
             .kind = ExprKind::Integer,
-            .integer_value = *value
         })
     );
 }
@@ -68,9 +68,9 @@ CodeResult<Expr*> Parser::unary() noexcept {
 
             Expr* node = TRY_PTR(
                 arena_.make<Expr>(Expr{
+                    .rhs = rhs,
                     .kind = ExprKind::Unary,
                     .op = op,
-                    .rhs = rhs,
                 }), 
                 make_error_code(ParserError::OutOfMemory)
             );
@@ -100,10 +100,10 @@ Expr* Parser::multiplicative() noexcept {
         }
 
         lhs = arena_.make<Expr>(Expr{
-            .kind = ExprKind::Binary,
-            .op = op,
             .lhs = lhs,
             .rhs = rhs,
+            .kind = ExprKind::Binary,
+            .op = op,
         });
     }
 
@@ -127,10 +127,10 @@ Expr* Parser::expr() noexcept {
         }
 
         lhs = arena_.make<Expr>(Expr{
-            .kind = ExprKind::Binary,
-            .op = op,
             .lhs = lhs,
             .rhs = rhs,
+            .kind = ExprKind::Binary,
+            .op = op,
         });
            }
 
@@ -237,119 +237,4 @@ CodeResult<void> Parser::dump_expr(
     }
 
     return CodeResult<void>::Ok();
-}
-
-struct EvalFrame {
-    const Expr* node = nullptr;
-    bool operands_ready = false;
-};
-
-CodeResult<std::int64_t> Parser::stack_eval(
-    const Expr* root,
-    std::pmr::memory_resource* scratch) noexcept {
-    if (root == nullptr) {
-        return make_error_code(EvalError::NullNode);
-    }
-
-    std::pmr::vector<EvalFrame> work_stack{scratch};
-    std::pmr::vector<std::int64_t> val_stack{scratch};
-    work_stack.reserve(64);
-    val_stack.reserve(64);
-
-    work_stack.push_back(EvalFrame{.node = root, .operands_ready = false});
-
-    while (!work_stack.empty()) {
-        EvalFrame& top = work_stack.back();
-
-        // 首次访问节点，展开子树
-        if (!top.operands_ready) {
-            const Expr* node = top.node;
-
-            if (node->kind == ExprKind::Integer) {
-                val_stack.push_back(node->integer_value);
-                work_stack.pop_back();
-                continue;
-            }
-
-            if (node->kind == ExprKind::Unary) {
-                if (node->rhs == nullptr) {
-                    return make_error_code(EvalError::NullNode);
-                }
-                top.operands_ready = true; // 必须在 push_back 扩容前修改 top
-                work_stack.push_back(EvalFrame{.node = node->rhs, .operands_ready = false});
-                continue;
-            }
-
-            if (node->kind == ExprKind::Binary) {
-                if (node->lhs == nullptr || node->rhs == nullptr) {
-                    return make_error_code(EvalError::NullNode);
-                }
-                top.operands_ready = true;
-                // 先压 rhs 再压 lhs，确保 lhs 先出栈求值
-                work_stack.push_back(EvalFrame{.node = node->rhs, .operands_ready = false});
-                work_stack.push_back(EvalFrame{.node = node->lhs, .operands_ready = false});
-                continue;
-            }
-
-            return make_error_code(EvalError::InvalidOperator);
-        }
-
-        // 阶段二：子节点已就绪，弹出操作数执行归约
-        const Expr* node = top.node;
-        work_stack.pop_back();
-
-        if (node->kind == ExprKind::Unary) {
-            const std::int64_t rhs = val_stack.back();
-            val_stack.pop_back();
-
-            std::int64_t res = 0;
-            switch (node->op) {
-                case TokenKind::Plus:
-                    res = rhs;
-                    break;
-                case TokenKind::Minus:
-                    res = TRY(eval::neg(rhs));
-                    break;
-                case TokenKind::Tilde:
-                    res = ~rhs;
-                    break;
-                case TokenKind::Bang:
-                    res = (rhs == 0) ? 1 : 0;
-                    break;
-                default:
-                    return make_error_code(EvalError::InvalidOperator);
-            }
-            val_stack.push_back(res);
-        } else {
-            // 栈顶是后算完的 rhs，次栈顶是先算完的 lhs
-            const std::int64_t rhs = val_stack.back();
-            val_stack.pop_back();
-            const std::int64_t lhs = val_stack.back();
-            val_stack.pop_back();
-
-            std::int64_t res = 0;
-            switch (node->op) {
-                case TokenKind::Plus:
-                    res = TRY(eval::add(lhs, rhs));
-                    break;
-                case TokenKind::Minus:
-                   res = TRY(eval::sub(lhs, rhs));
-                   break;
-                case TokenKind::Star:
-                    res = TRY(eval::mul(lhs, rhs));
-                    break;
-                case TokenKind::Slash:
-                    res = TRY(eval::div(lhs, rhs));
-                    break;
-                case TokenKind::Modulo:
-                    res = TRY(eval::mod(lhs, rhs));
-                    break;
-                default:
-                    return make_error_code(EvalError::InvalidOperator);
-            }
-            val_stack.push_back(res);
-        }
-    }
-
-    return CodeResult<std::int64_t>::Ok(val_stack.back());
 }

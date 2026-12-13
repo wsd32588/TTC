@@ -41,7 +41,6 @@ private:
         DumpFormat format,
         std::ostream& out
     ) noexcept;
-    CodeResult<std::int64_t> stack_eval(const Expr* root,std::pmr::memory_resource* scratch = std::pmr::get_default_resource()) noexcept;
     PPToken current_token_{TokenKind::Invalid};
     Arena arena_{};
     Preprocessor preprocessor_;

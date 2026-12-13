@@ -38,6 +38,10 @@ else()
     )
 endif()
 
+add_library(ttc_eval STATIC src/eval/evaluator.cpp)
+target_include_directories(ttc_eval PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ttc_eval PRIVATE project_warnings)
+
 add_executable(ttc
     src/main.cpp
     src/cli/token_dump.cpp
@@ -47,7 +51,7 @@ add_executable(ttc
     src/preprocessor/preprocessor.cpp
 )
 target_include_directories(ttc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc PRIVATE project_warnings)
+target_link_libraries(ttc PRIVATE project_warnings ttc_eval)
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -64,9 +68,8 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/source_file.cpp
         src/preprocessor/preprocessor.cpp
     )
-    target_include_directories(test_expressions PRIVATE include)
-    target_link_libraries(test_expressions PRIVATE project_warnings)
-    # expr() 和 stack_eval() 暂时是私有方法，仅测试入口需要访问。
+    target_link_libraries(test_expressions PRIVATE project_warnings ttc_eval)
+    # 仅测试入口需要访问 Parser 的 expr() 和 current_token_。
     set_source_files_properties(test/expressions.cpp PROPERTIES COMPILE_OPTIONS -fno-access-control)
     add_test(NAME arithmetic.expressions COMMAND test_expressions)
 endif()
