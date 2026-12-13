@@ -29,6 +29,16 @@ inline constexpr TokenEntry signals[] = {
 #undef SIGNAL
 };
 
+inline constexpr std::size_t max_signal_length = [] {
+    std::size_t longest = 0;
+    for (const auto& entry : signals) {
+        if (entry.text.size() > longest) {
+            longest = entry.text.size();
+        }
+    }
+    return longest;
+}();
+
 constexpr TokenKind lookup_keyword(std::string_view word) noexcept {
     for (const auto& entry : keywords) {
         if (entry.text == word) {

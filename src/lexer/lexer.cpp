@@ -1,6 +1,8 @@
 #include "lexer/lexer.hpp"
 #include "token_tables.hpp"
 
+#include <algorithm>
+
 namespace {
 constexpr bool is_alpha(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -136,12 +138,22 @@ Token Lexer::scan_token() noexcept {
     }
 
     if (source_.size() - start >= 2) {
-        const auto kind = lookup_signal(source_.substr(start, 2));
-        if (kind != TokenKind::Invalid) {
-            advance();
-            advance();
-            return Token{kind, start, 2};
+        const std::size_t limit = std::min(max_signal_length, source_.size() - start);
+
+        for (std::size_t length = limit; length > 0; --length) {
+            const auto kind = lookup_signal(source_.substr(start, length));
+            if (kind == TokenKind::Invalid) {
+                continue;
+            }
+
+            for (std::size_t i = 0; i < length; ++i) {
+                advance();
+            }
+            return Token{kind, start, length};
         }
+
+        advance();
+        return Token{TokenKind::Invalid, start, 1};
     }
 
     advance();

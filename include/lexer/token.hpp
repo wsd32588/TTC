@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
-enum class TokenKind : std::uint16_t {
+enum class TokenKind : std::uint8_t {
 #define TOK(name) name,
 #define KEYWORD(name, str) name,
 #define SIGNAL(name, str) name,
@@ -31,4 +31,17 @@ constexpr std::string_view token_kind_name(TokenKind kind) noexcept {
 #undef SIGNAL
     }
     return "Unknown";
+}
+
+constexpr std::string_view token_spelling(TokenKind kind) noexcept {
+    switch (kind) {
+#define TOK(name)          case TokenKind::name: return {};
+#define KEYWORD(name, str) case TokenKind::name: return str;
+#define SIGNAL(name, str)  case TokenKind::name: return str;
+#include "def/tokens_kind.def"
+#undef TOK
+#undef KEYWORD
+#undef SIGNAL
+    }
+    return {};
 }
