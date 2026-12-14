@@ -1,12 +1,12 @@
 #pragma once
 
-#include <cstdint>
-#include "expr.hpp"
+#include "ast/expr.hpp"
 #include "result.hpp"
 
-struct Expr;
-using NodeId = uint32_t;
-constexpr NodeId INVALID_NODE = UINT32_MAX;
+#include <concepts>
+#include <cstdint>
+#include <system_error>
+#include <vector>
 
 enum class TraversalOrder : std::uint8_t {
     PreOrder,
@@ -21,17 +21,17 @@ enum class VisitEvent : std::uint8_t {
     Leave
 };
 
-// 核心模板：Order 在编译期确定，F 是任意回调（Lambda / 函数对象）
+// 工作栈只保存编号。深表达式的打印也不依赖 C++ 调用栈深度。
 template <TraversalOrder Order, typename F>
-CodeResult<void> traverse_ast(const Expr* node, F&& visitor) {
-    if (node == nullptr) {
-        return CodeResult<void>::Ok();
-    }
+CodeResult<void> traverse_ast(const ExprTable& table, ExprId root, F&& visitor) {
+    struct Frame {
+        ExprId id;
+        VisitEvent event = VisitEvent::Enter;
+    };
 
-    auto visit = [&](auto... event) -> CodeResult<void> {
+    auto visit = [&](const Expr& node, auto... event) -> CodeResult<void> {
         using R = decltype(visitor(node, event...));
-
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::same_as<R, void>) {
             visitor(node, event...);
             return CodeResult<void>::Ok();
         } else {
@@ -40,28 +40,36 @@ CodeResult<void> traverse_ast(const Expr* node, F&& visitor) {
         }
     };
 
-    // 前序,进入节点时立即访问
-    if constexpr (Order == TraversalOrder::PreOrder) {
-        TRY_VOID(visit());
-    } else if constexpr (Order == TraversalOrder::Events) {
-        TRY_VOID(visit(VisitEvent::Enter));
+    std::vector<Frame> work{{root}};
+    while (!work.empty()) {
+        Frame& frame = work.back();
+        const Expr* node = table.get(frame.id);
+        if (!node) return std::make_error_code(std::errc::invalid_argument);
+
+        const VisitEvent event = frame.event;
+        ExprId child;
+        switch (event) {
+        case VisitEvent::Enter:
+            frame.event = VisitEvent::Between;
+            if (node->kind == ExprKind::Binary) child = node->children.lhs;
+            break;
+        case VisitEvent::Between:
+            frame.event = VisitEvent::Leave;
+            if (node->kind != ExprKind::Integer) child = node->children.rhs;
+            break;
+        case VisitEvent::Leave:
+            work.pop_back();
+            break;
+        }
+
+        if constexpr (Order == TraversalOrder::Events) {
+            TRY_VOID(visit(*node, event));
+        } else if ((Order == TraversalOrder::PreOrder && event == VisitEvent::Enter) ||
+                   (Order == TraversalOrder::InOrder && event == VisitEvent::Between) ||
+                   (Order == TraversalOrder::PostOrder && event == VisitEvent::Leave)) {
+            TRY_VOID(visit(*node));
+        }
+        if (child.valid()) work.push_back({child});
     }
-
-    TRY_VOID(traverse_ast<Order>(node->lhs, visitor));
-
-    if constexpr (Order == TraversalOrder::InOrder) {
-        TRY_VOID(visit());
-    } else if constexpr (Order == TraversalOrder::Events) {
-        TRY_VOID(visit(VisitEvent::Between));
-    }
-
-    TRY_VOID(traverse_ast<Order>(node->rhs, visitor));
-
-    if constexpr (Order == TraversalOrder::PostOrder) {
-        return visit();
-    } else if constexpr (Order == TraversalOrder::Events) {
-        return visit(VisitEvent::Leave);
-    }
-
     return CodeResult<void>::Ok();
 }

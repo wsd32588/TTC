@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ast/expr.hpp"
+#include "ast/id.hpp"
 
 enum class StmtKind {
     Return,
@@ -9,5 +9,5 @@ enum class StmtKind {
 
 struct Stmt {
     StmtKind kind;
-    Expr* expr = nullptr;
+    ExprId expr{};
 };

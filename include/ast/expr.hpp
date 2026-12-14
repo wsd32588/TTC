@@ -1,19 +1,95 @@
 #pragma once
 
+#include "ast/id.hpp"
 #include "lexer/token.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <memory_resource>
+#include <vector>
 
-enum class ExprKind : std::uint8_t{
+enum class ExprKind : std::uint8_t {
     Integer,
     Binary,
     Unary,
 };
 
 struct Expr {
-    std::int64_t integer_value = 0;
-    Expr* lhs = nullptr;
-    Expr* rhs = nullptr;
+    struct Children {
+        ExprId lhs;
+        ExprId rhs;
+    };
+
+    // Integer 只读 integer_value，Unary 和 Binary 只读 children。
+    union {
+        std::int64_t integer_value;
+        Children children;
+    };
+    ExprId first;  // 连续后序区间的起点。无效时必须沿子节点编号遍历。
     ExprKind kind;
     TokenKind op = TokenKind::Invalid;
+};
+
+// 编号只在所属表内有效。追加可能使借用的指针失效，但不会改变已有编号。
+class ExprTable {
+public:
+    explicit ExprTable(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+        : nodes_(resource) {}
+
+    [[nodiscard]] std::size_t size() const noexcept { return nodes_.size(); }
+
+    [[nodiscard]] const Expr* get(ExprId id) const noexcept {
+        return id.index < nodes_.size() ? &nodes_[id.index] : nullptr;
+    }
+
+    [[nodiscard]] ExprId integer(std::int64_t value) {
+        return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer});
+    }
+
+    [[nodiscard]] ExprId unary(TokenKind op, ExprId rhs) {
+        const Expr* right = get(rhs);
+        if (!right) return {};
+        const ExprId first = rhs.index + 1 == size() ? right->first : ExprId{};
+        return append(Expr{.children = {{}, rhs}, .first = first, .kind = ExprKind::Unary, .op = op});
+    }
+
+    [[nodiscard]] ExprId binary(TokenKind op, ExprId lhs, ExprId rhs) {
+        const Expr* left = get(lhs);
+        const Expr* right = get(rhs);
+        if (!left || !right) return {};
+
+        // 只有 [左子树][右子树][父节点] 紧邻时，整段才可以顺序扫描。
+        ExprId first;
+        if (right->first.valid() && lhs.index + 1 == right->first.index && rhs.index + 1 == size()) {
+            first = left->first;
+        }
+        return append(Expr{.children = {lhs, rhs}, .first = first, .kind = ExprKind::Binary, .op = op});
+    }
+
+    // 只能自底向上归约。祖先的扫描区间内可以留下旧整数，不能留下已不可达的运算。
+    [[nodiscard]] bool replace_with_integer(ExprId id, std::int64_t value) noexcept {
+        const Expr* node = get(id);
+        if (!node) return false;
+        if (node->kind != ExprKind::Integer) {
+            if (nodes_[node->children.rhs.index].kind != ExprKind::Integer) return false;
+            if (node->kind == ExprKind::Binary &&
+                nodes_[node->children.lhs.index].kind != ExprKind::Integer) return false;
+        }
+        nodes_[id.index] = Expr{.integer_value = value, .first = id, .kind = ExprKind::Integer};
+        return true;
+    }
+
+private:
+    [[nodiscard]] ExprId next_id() const noexcept {
+        return ExprId{static_cast<std::uint32_t>(nodes_.size())};
+    }
+
+    ExprId append(Expr node) {
+        const ExprId id = next_id();
+        if (!id.valid()) return {};
+        nodes_.push_back(node);
+        return id;
+    }
+
+    std::pmr::vector<Expr> nodes_;
 };

@@ -28,71 +28,149 @@ CodeResult<Value> eval_binary(TokenKind op, Value lhs, Value rhs) noexcept {
     }
 }
 
-CodeResult<Value> run_stack(const Expr* root, EvalContext& ctx) noexcept {
+// 每次只归约一个节点。无法折叠的子树仍由原编号引用。
+CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexcept {
+    const Expr* node = table.get(id);
+    if (!node) return make_error_code(EvalError::NullNode);
+    switch (node->kind) {
+    case ExprKind::Integer:
+        return CodeResult<bool>::Ok(false);
+    case ExprKind::Unary:
+    case ExprKind::Binary:
+        break;
+    default:
+        return make_error_code(EvalError::InvalidExpression);
+    }
+
+    const Expr* rhs = table.get(node->children.rhs);
+    if (!rhs) return make_error_code(EvalError::NullNode);
+    if (rhs->kind != ExprKind::Integer) return CodeResult<bool>::Ok(false);
+
+    const Expr* lhs = nullptr;
+    if (node->kind == ExprKind::Binary) {
+        lhs = table.get(node->children.lhs);
+        if (!lhs) return make_error_code(EvalError::NullNode);
+        if (lhs->kind != ExprKind::Integer) return CodeResult<bool>::Ok(false);
+    }
+
+    const auto value = lhs ? eval_binary(node->op, lhs->integer_value, rhs->integer_value)
+                           : eval_unary(node->op, rhs->integer_value);
+    if (!value) {
+        if (mode == EvalMode::Opportunistic &&
+            (value.error() == EvalError::DivisionByZero || value.error() == EvalError::Overflow)) {
+            return CodeResult<bool>::Ok(false);
+        }
+        return value.error();
+    }
+    if (!table.replace_with_integer(id, value.value())) {
+        return make_error_code(EvalError::InvalidExpression);
+    }
+    return CodeResult<bool>::Ok(true);
+}
+
+// 按子节点编号遍历，子树访问完成后再处理父节点。
+CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx,
+                           auto&& finish) noexcept {
     ctx.work.push_back({root});
     while (!ctx.work.empty()) {
         EvalFrame& frame = ctx.work.back();
-        const Expr* node = frame.node;
+        const ExprId id = frame.node;
+        const Expr* node = table.get(id);
         if (!node) return make_error_code(EvalError::NullNode);
 
-        if (!frame.operands_ready) {
+        switch (frame.step) {
+        case EvalStep::Enter:
             switch (node->kind) {
             case ExprKind::Integer:
-                ctx.values.push_back(node->integer_value);
-                ctx.work.pop_back();
-                continue;
+                break;
             case ExprKind::Unary:
+                frame.step = EvalStep::AfterRhs;
+                ctx.work.push_back({node->children.rhs});
+                continue;
             case ExprKind::Binary:
-                // 扩容可能使 frame 失效。先标记父节点，再按求值顺序的逆序入栈。
-                frame.operands_ready = true;
-                ctx.work.push_back({node->rhs});
-                if (node->kind == ExprKind::Binary) {
-                    ctx.work.push_back({node->lhs});
-                }
+                frame.step = EvalStep::AfterLhs;
+                ctx.work.push_back({node->children.lhs});
                 continue;
             default:
                 return make_error_code(EvalError::InvalidExpression);
             }
+            break;
+        case EvalStep::AfterLhs:
+            frame.step = EvalStep::AfterRhs;
+            ctx.work.push_back({node->children.rhs});
+            continue;
+        case EvalStep::AfterRhs:
+            break;
         }
 
         ctx.work.pop_back();
-        const Value rhs = ctx.values.back();
-        if (node->kind == ExprKind::Unary) {
-            ctx.values.back() = TRY(eval_unary(node->op, rhs));
-        } else {
-            ctx.values.pop_back();
-            const Value lhs = ctx.values.back();
-            ctx.values.back() = TRY(eval_binary(node->op, lhs, rhs));
-        }
+        TRY_VOID(finish(id, *node));
     }
-    return CodeResult<Value>::Ok(ctx.values.back());
+    return CodeResult<void>::Ok();
 }
 } // namespace
 
-CodeResult<std::int64_t> eval_expr(const Expr* root) noexcept {
-    if (!root) return make_error_code(EvalError::NullNode);
+CodeResult<std::int64_t> eval_expr(const ExprTable& table, ExprId root) noexcept {
+    const Expr* node = table.get(root);
+    if (!node) return make_error_code(EvalError::NullNode);
 
-    switch (root->kind) {
+    switch (node->kind) {
     case ExprKind::Integer:
-        return CodeResult<Value>::Ok(root->integer_value);
+        return CodeResult<Value>::Ok(node->integer_value);
     case ExprKind::Unary: {
-        const Value rhs = TRY(eval_expr(root->rhs));
-        return eval_unary(root->op, rhs);
+        const Value rhs = TRY(eval_expr(table, node->children.rhs));
+        return eval_unary(node->op, rhs);
     }
     case ExprKind::Binary: {
-        const Value lhs = TRY(eval_expr(root->lhs));
-        const Value rhs = TRY(eval_expr(root->rhs));
-        return eval_binary(root->op, lhs, rhs);
+        const Value lhs = TRY(eval_expr(table, node->children.lhs));
+        const Value rhs = TRY(eval_expr(table, node->children.rhs));
+        return eval_binary(node->op, lhs, rhs);
     }
     }
     return make_error_code(EvalError::InvalidExpression);
 }
 
-CodeResult<std::int64_t> stack_eval(const Expr* root, EvalContext& ctx) noexcept {
-    // 即使 run_stack 内的 TRY 提前返回，也释放对本棵树的引用并保留容量。
-    auto result = run_stack(root, ctx);
+CodeResult<std::int64_t> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
+    auto finish = [&](ExprId, const Expr& node) -> CodeResult<void> {
+        if (node.kind == ExprKind::Integer) {
+            ctx.values.push_back(node.integer_value);
+        } else if (node.kind == ExprKind::Unary) {
+            ctx.values.back() = TRY(eval_unary(node.op, ctx.values.back()));
+        } else {
+            const Value rhs = ctx.values.back();
+            ctx.values.pop_back();
+            ctx.values.back() = TRY(eval_binary(node.op, ctx.values.back(), rhs));
+        }
+        return CodeResult<void>::Ok();
+    };
+
+    auto status = run_stack(table, root, ctx, finish);
+    auto result = status ? CodeResult<Value>::Ok(ctx.values.back())
+                         : CodeResult<Value>::Err(status.error());
     ctx.clear();
     return result;
+}
+
+CodeResult<bool> fold_expr(ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
+    const Expr* node = table.get(root);
+    if (!node) return make_error_code(EvalError::NullNode);
+
+    bool changed = false;
+    // 当前算术表达式的两个操作数都需要计算。短路运算符不能直接走这条路径。
+    if (node->first.valid()) {
+        for (auto i = node->first.index; i <= root.index; ++i) {
+            changed |= TRY(try_fold_node(table, ExprId{i}, ctx.mode));
+        }
+    } else {
+        auto finish = [&](ExprId id, const Expr&) -> CodeResult<void> {
+            changed |= TRY(try_fold_node(table, id, ctx.mode));
+            return CodeResult<void>::Ok();
+        };
+        auto status = run_stack(table, root, ctx, finish);
+        ctx.clear();
+        if (!status) return status.error();
+    }
+    return CodeResult<bool>::Ok(changed);
 }
 
 } // namespace eval

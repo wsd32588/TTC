@@ -1,12 +1,13 @@
 #pragma once
 
 #include "arena.hpp"
+#include "ast/expr.hpp"
+#include "ast/stmt.hpp"
 #include "source_file.hpp"
 #include "preprocessor/preprocessor.hpp"
 #include "result.hpp"
 
-struct Expr;
-struct Stmt;
+#include <iosfwd>
 
 enum class DumpFormat : std::uint8_t {
     Prefix,
@@ -18,7 +19,7 @@ enum class DumpFormat : std::uint8_t {
 class Parser {
 public:
     explicit Parser(FileTable& files)
-    : preprocessor_(arena_, files) {}
+        : preprocessor_(arena_, files) {}
 
     bool open_main_file(std::string_view path) {
         if (!preprocessor_.open_main_file(path)) {
@@ -28,20 +29,22 @@ public:
         return true;
     }
 
-private:
-    void advance() {current_token_ =  preprocessor_.next_token();}
-    Expr* expr() noexcept;
+    [[nodiscard]] ExprTable& expressions() noexcept { return expressions_; }
+    [[nodiscard]] const ExprTable& expressions() const noexcept { return expressions_; }
+    [[nodiscard]] const PPToken& current_token() const noexcept { return current_token_; }
+
+    CodeResult<ExprId> expr() noexcept;
     CodeResult<Stmt*> return_stmt() noexcept;
-    CodeResult<Expr*> primary() noexcept;
-    CodeResult<Expr*> unary() noexcept;
-    CodeResult<void> dump_expr(const Expr* root);
-    Expr* multiplicative() noexcept;
-    CodeResult<void> dump_expr(
-        const Expr* root,
-        DumpFormat format,
-        std::ostream& out
-    ) noexcept;
+    CodeResult<void> dump_expr(ExprId root, DumpFormat format, std::ostream& out) const;
+
+private:
+    void advance() { current_token_ = preprocessor_.next_token(); }
+    CodeResult<ExprId> primary() noexcept;
+    CodeResult<ExprId> unary() noexcept;
+    CodeResult<ExprId> multiplicative() noexcept;
+
     PPToken current_token_{TokenKind::Invalid};
     Arena arena_{};
     Preprocessor preprocessor_;
+    ExprTable expressions_;
 };
