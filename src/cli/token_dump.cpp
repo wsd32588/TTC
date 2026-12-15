@@ -1,14 +1,12 @@
-#include "token_dump.hpp"
+#include "actions.hpp"
 
 #include "lexer/lexer.hpp"
-#include "preprocessor/preprocessor.hpp"
 #include "source_file.hpp"
 
-#include <cstdint>
 #include <iomanip>
 #include <ostream>
-#include <string>
 
+namespace cli {
 bool dump_tokens(const SourceFile& source, std::ostream& output, std::ostream& diagnostics) {
     const auto text = source.text();
     Lexer lexer(text);
@@ -35,38 +33,4 @@ bool dump_tokens(const SourceFile& source, std::ostream& output, std::ostream& d
         }
     }
 }
-
-bool write_preprocessed_source(Preprocessor& preprocessor, std::string_view path,
-                               std::ostream& output, std::ostream& diagnostics) {
-    std::string text;
-    std::uint32_t previous_line = 0;
-
-    for (;;) {
-        const PPToken token = preprocessor.next_token();
-        if (token.kind == TokenKind::End) {
-            break;
-        }
-        if (token.kind == TokenKind::Invalid) {
-            diagnostics << path << ':' << token.line << ": error: invalid token "
-                        << std::quoted(token.text) << '\n';
-            return false;
-        }
-
-        if (!text.empty()) {
-            text.push_back(token.line == previous_line ? ' ' : '\n');
-        }
-        text.append(token.text);
-        previous_line = token.line;
-    }
-
-    if (!text.empty()) {
-        text.push_back('\n');
-    }
-    output << text;
-    output.flush();
-    if (!output) {
-        diagnostics << path << ": error: cannot write preprocessed output\n";
-        return false;
-    }
-    return true;
-}
+} // namespace cli

@@ -16,11 +16,11 @@ DEFINE_ERROR_ENUM(EvalError, "eval",
     case EvalError::Overflow:
         return "overflow";
     case EvalError::DivisionByZero:
-        return "could not division by zero";
+        return "division by zero";
     case EvalError::InvalidExpression:
-        return "invaild expression";
+        return "invalid expression";
     case EvalError::InvalidOperator:
-        return "invaild oprearor";
+        return "invalid operator";
     case EvalError::NullNode:
         return "null node";
 );

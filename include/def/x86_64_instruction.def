@@ -1,0 +1,11 @@
+// def/x86_64_instruction.def
+INSTRUCTION(Mov,  "mov")
+INSTRUCTION(Add,  "add")
+INSTRUCTION(Sub,  "sub")
+INSTRUCTION(Imul, "imul")
+INSTRUCTION(Cdq,  "cdq")
+INSTRUCTION(Idiv, "idiv")
+INSTRUCTION(Neg,  "neg")
+INSTRUCTION(Push, "push")
+INSTRUCTION(Pop,  "pop")
+INSTRUCTION(Ret,   "ret")

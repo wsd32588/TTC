@@ -20,9 +20,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # 统一严格编译警告（尽早拦截未定义行为与类型隐式截断）
-add_library(project_warnings INTERFACE
-        include/ast/stmt.hpp
-        include/parser/parser_error.hpp)
+add_library(project_warnings INTERFACE)
 if(MSVC)
     target_compile_options(project_warnings INTERFACE /W4 /permissive-)
 else()
@@ -52,8 +50,18 @@ add_library(ttc_frontend STATIC
 target_include_directories(ttc_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_frontend PRIVATE project_warnings)
 
-add_executable(ttc src/main.cpp src/cli/token_dump.cpp)
-target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_eval)
+add_library(ttc_codegen STATIC src/codegen/x86_64.cpp)
+target_include_directories(ttc_codegen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ttc_codegen PRIVATE project_warnings ttc_eval)
+
+add_executable(ttc
+    src/main.cpp
+    src/cli/driver.cpp
+    src/cli/token_dump.cpp
+    src/cli/preprocess.cpp
+    src/cli/assembly.cpp
+)
+target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_codegen)
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -73,4 +81,13 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(test_expr_table test/expr_table.cpp)
     target_link_libraries(test_expr_table PRIVATE project_warnings ttc_eval)
     add_test(NAME ast.expr_table COMMAND test_expr_table)
+
+    # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+       AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME cli.x86_64
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/cli.sh"
+                    "$<TARGET_FILE:ttc>" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/Testing/cli"
+        )
+    endif()
 endif()
