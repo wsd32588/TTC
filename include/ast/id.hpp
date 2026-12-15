@@ -15,9 +15,15 @@ struct Id {
 
 struct ExprTag;
 struct StmtTag;
-struct FunctionTag;
+struct FunctionDeclTag;
+struct TypeTag;
 } // namespace ast
 
 using ExprId = ast::Id<ast::ExprTag>;
 using StmtId = ast::Id<ast::StmtTag>;
-using FunctionId = ast::Id<ast::FunctionTag>;
+using FuncDeclId = ast::Id<ast::FunctionDeclTag>;
+using TypeId = ast::Id<ast::TypeTag>;
+
+namespace ast {
+inline constexpr TypeId int_type{0};
+} // namespace ast

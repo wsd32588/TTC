@@ -1,20 +1,24 @@
 #pragma once
 
 #include "result.hpp"
+
 #include <cstdint>
-enum class ParserError : std::uint8_t{
+
+enum class ParserError : std::uint8_t {
     ExpectedReturn = 1,
     ExpectedExpression,
     ExpectedSemicolon,
     ExpectedLParen,
     ExpectedRParen,
-    ExceptedLBarce,
-    ExceptedRBarce,
+    ExpectedLBrace,
+    ExpectedRBrace,
     UnexpectedToken,
     UnexpectedEnd,
     OutOfMemory,
     NullExpr,
     Invalid,
+    ExpectedInt,
+    ExpectedIdentifier,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -28,9 +32,9 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "expected '('";
     case ParserError::ExpectedRParen:
         return "expected ')'";
-    case ParserError::ExceptedLBarce:
+    case ParserError::ExpectedLBrace:
         return "expected '{'";
-    case ParserError::ExceptedRBarce:
+    case ParserError::ExpectedRBrace:
         return "expected '}'";
     case ParserError::UnexpectedToken:
         return "unexpected token";
@@ -42,4 +46,8 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "node is null";
     case ParserError::Invalid:
         return "invalid";
+    case ParserError::ExpectedInt:
+        return "expected 'int'";
+    case ParserError::ExpectedIdentifier:
+        return "expected identifier";
 );

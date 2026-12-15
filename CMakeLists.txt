@@ -42,16 +42,18 @@ add_library(ttc_eval STATIC src/eval/evaluator.cpp)
 target_include_directories(ttc_eval PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_eval PRIVATE project_warnings)
 
-add_executable(ttc
-    src/main.cpp
-    src/cli/token_dump.cpp
+add_library(ttc_frontend STATIC
     src/lexer/lexer.cpp
     src/macro/macro.cpp
-    src/source_file.cpp
+    src/parser/parser.cpp
     src/preprocessor/preprocessor.cpp
+    src/source_file.cpp
 )
-target_include_directories(ttc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc PRIVATE project_warnings ttc_eval)
+target_include_directories(ttc_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ttc_frontend PRIVATE project_warnings)
+
+add_executable(ttc src/main.cpp src/cli/token_dump.cpp)
+target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_eval)
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -60,16 +62,13 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_arithmetic PRIVATE project_warnings)
     add_test(NAME arithmetic.boundaries COMMAND test_arithmetic)
 
-    add_executable(test_expressions
-        test/expressions.cpp
-        src/parser/parser.cpp
-        src/lexer/lexer.cpp
-        src/macro/macro.cpp
-        src/source_file.cpp
-        src/preprocessor/preprocessor.cpp
-    )
-    target_link_libraries(test_expressions PRIVATE project_warnings ttc_eval)
+    add_executable(test_expressions test/expressions.cpp)
+    target_link_libraries(test_expressions PRIVATE project_warnings ttc_frontend ttc_eval)
     add_test(NAME arithmetic.expressions COMMAND test_expressions)
+
+    add_executable(test_functions test/functions.cpp)
+    target_link_libraries(test_functions PRIVATE project_warnings ttc_frontend ttc_eval)
+    add_test(NAME parser.functions COMMAND test_functions)
 
     add_executable(test_expr_table test/expr_table.cpp)
     target_link_libraries(test_expr_table PRIVATE project_warnings ttc_eval)

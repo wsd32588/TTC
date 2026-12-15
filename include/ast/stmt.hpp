@@ -1,6 +1,9 @@
 #pragma once
 
 #include "ast/id.hpp"
+
+#include <limits>
+#include <memory_resource>
 #include <span>
 #include <vector>
 
@@ -47,8 +50,10 @@ public:
                 return {};
             }
         }
-        std::uint32_t max = std::numeric_limits<std::uint32_t>::max();
-        if (children.size() == max || children_.size() == max) {
+        constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+
+        if (nodes_.size() >= StmtId::invalid || children_.size() > max ||
+            children.size() > max - children_.size()) {
             return {};
         }
 

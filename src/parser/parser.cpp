@@ -4,6 +4,7 @@
 
 #include <charconv>
 #include <ostream>
+#include <utility>
 
 namespace {
 CodeResult<ExprId> checked_id(ExprId id) noexcept {
@@ -78,7 +79,59 @@ CodeResult<ExprId> Parser::expr() noexcept {
     return CodeResult<ExprId>::Ok(lhs);
 }
 
-CodeResult<StmtId> Parser::stmt() noexcept{
+CodeResult<std::string_view> Parser::identifier() noexcept {
+    if (current_token_.kind != TokenKind::Identifier) {
+        return make_error_code(ParserError::ExpectedIdentifier);
+    }
+    const auto name = current_token_.text;
+    advance();
+    return CodeResult<std::string_view>::Ok(name);
+}
+
+// 负责吃掉两侧括号。() 和 (void) 都得到空形参表。
+CodeResult<std::vector<Param>> Parser::parameter_list() noexcept {
+    if (!consume(TokenKind::LParen)) {
+        return make_error_code(ParserError::ExpectedLParen);
+    }
+
+    if (consume(TokenKind::RParen)) {
+        return CodeResult<std::vector<Param>>::Ok({});
+    }
+
+    std::vector<Param> params;
+    if (!consume(TokenKind::KwVoid)) {
+        do {
+            if (!consume(TokenKind::KwInt)) {
+                return make_error_code(ParserError::ExpectedInt);
+            }
+            const auto name = TRY(identifier());
+            params.push_back(Param{.name = name, .type = ast::int_type});
+        } while (consume(TokenKind::Comma));
+    }
+
+    if (!consume(TokenKind::RParen)) {
+        return make_error_code(ParserError::ExpectedRParen);
+    }
+    return CodeResult<std::vector<Param>>::Ok(std::move(params));
+}
+
+// function_definition -> int identifier parameter_list compound_stmt
+CodeResult<FuncDeclId> Parser::function_definition() noexcept {
+    if (!consume(TokenKind::KwInt)) {
+        return make_error_code(ParserError::ExpectedInt);
+    }
+    const auto name = TRY(identifier());
+    const auto params = TRY(parameter_list());
+    const StmtId body = TRY(compound_stmt());
+
+    const FuncDeclId id = functions_.add_function(name, ast::int_type, params, body);
+    if (!id.valid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+    return CodeResult<FuncDeclId>::Ok(id);
+}
+
+CodeResult<StmtId> Parser::stmt() noexcept {
     switch (current_token_.kind) {
     case TokenKind::KwReturn:
         return return_stmt();
@@ -92,23 +145,17 @@ CodeResult<StmtId> Parser::stmt() noexcept{
 }
 
 CodeResult<StmtId> Parser::compound_stmt() noexcept {
-    if (current_token_.kind != TokenKind::LBrace) {
-        return make_error_code(ParserError::ExceptedLBarce);
+    if (!consume(TokenKind::LBrace)) {
+        return make_error_code(ParserError::ExpectedLBrace);
     }
-    advance();
-
-    std::vector<StmtId> vec{};
-
-    while (current_token_.kind != TokenKind::RBrace) {
+    std::vector<StmtId> children;
+    while (!consume(TokenKind::RBrace)) {
         if (current_token_.kind == TokenKind::End) {
-            return  make_error_code(ParserError::UnexpectedEnd);
+            return make_error_code(ParserError::UnexpectedEnd);
         }
-
-        const StmtId value = TRY(stmt());
-        vec.push_back(value);    
+        children.push_back(TRY(stmt()));
     }
-    advance();
-    const StmtId res = statement_.compound(std::span<StmtId> {vec});
+    const StmtId res = statement_.compound(children);
     if (!res.valid()) {
         return make_error_code(ParserError::Invalid);
     }
@@ -117,36 +164,33 @@ CodeResult<StmtId> Parser::compound_stmt() noexcept {
 
 CodeResult<StmtId> Parser::expression_stmt() noexcept {
     const ExprId value = TRY(expr());
-
-    if (current_token_.kind != TokenKind::Semicolon) {
+    if (!consume(TokenKind::Semicolon)) {
         return make_error_code(ParserError::ExpectedSemicolon);
     }
 
-    if (!value.valid()) {
+    const StmtId id = statement_.expressions(value);
+    if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
 
-    advance();
-    return CodeResult<StmtId>::Ok(statement_.expressions(value));
+    return CodeResult<StmtId>::Ok(id);
 }
 
 CodeResult<StmtId> Parser::return_stmt() noexcept {
-    if (current_token_.kind != TokenKind::KwReturn) {
+    if (!consume(TokenKind::KwReturn)) {
         return make_error_code(ParserError::ExpectedReturn);
     }
-    advance();
     const ExprId value = TRY(expr());
-    if (current_token_.kind != TokenKind::Semicolon) {
+    if (!consume(TokenKind::Semicolon)) {
         return make_error_code(ParserError::ExpectedSemicolon);
     }
-    if (!value.valid()) {
+
+    const StmtId id = statement_.return_stmt(value);
+    if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
 
-    advance();
-    return CodeResult<StmtId>::Ok(
-        statement_.return_stmt(value)
-    );
+    return CodeResult<StmtId>::Ok(id);
 }
 
 CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream& out) const {
