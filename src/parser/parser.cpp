@@ -78,7 +78,59 @@ CodeResult<ExprId> Parser::expr() noexcept {
     return CodeResult<ExprId>::Ok(lhs);
 }
 
-CodeResult<Stmt*> Parser::return_stmt() noexcept {
+CodeResult<StmtId> Parser::stmt() noexcept{
+    switch (current_token_.kind) {
+    case TokenKind::KwReturn:
+        return return_stmt();
+
+    case TokenKind::LBrace:
+        return compound_stmt();
+
+    default:
+        return expression_stmt();
+    }
+}
+
+CodeResult<StmtId> Parser::compound_stmt() noexcept {
+    if (current_token_.kind != TokenKind::LBrace) {
+        return make_error_code(ParserError::ExceptedLBarce);
+    }
+    advance();
+
+    std::vector<StmtId> vec{};
+
+    while (current_token_.kind != TokenKind::RBrace) {
+        if (current_token_.kind == TokenKind::End) {
+            return  make_error_code(ParserError::UnexpectedEnd);
+        }
+
+        const StmtId value = TRY(stmt());
+        vec.push_back(value);    
+    }
+    advance();
+    const StmtId res = statement_.compound(std::span<StmtId> {vec});
+    if (!res.valid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+    return CodeResult<StmtId>::Ok(res);
+}
+
+CodeResult<StmtId> Parser::expression_stmt() noexcept {
+    const ExprId value = TRY(expr());
+
+    if (current_token_.kind != TokenKind::Semicolon) {
+        return make_error_code(ParserError::ExpectedSemicolon);
+    }
+
+    if (!value.valid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+
+    advance();
+    return CodeResult<StmtId>::Ok(statement_.expressions(value));
+}
+
+CodeResult<StmtId> Parser::return_stmt() noexcept {
     if (current_token_.kind != TokenKind::KwReturn) {
         return make_error_code(ParserError::ExpectedReturn);
     }
@@ -87,9 +139,13 @@ CodeResult<Stmt*> Parser::return_stmt() noexcept {
     if (current_token_.kind != TokenKind::Semicolon) {
         return make_error_code(ParserError::ExpectedSemicolon);
     }
+    if (!value.valid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+
     advance();
-    return CodeResult<Stmt*>::Ok(
-        arena_.make<Stmt>(Stmt{.kind = StmtKind::Return, .expr = value})
+    return CodeResult<StmtId>::Ok(
+        statement_.return_stmt(value)
     );
 }
 

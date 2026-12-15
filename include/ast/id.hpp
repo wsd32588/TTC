@@ -14,6 +14,10 @@ struct Id {
 };
 
 struct ExprTag;
+struct StmtTag;
+struct FunctionTag;
 } // namespace ast
 
 using ExprId = ast::Id<ast::ExprTag>;
+using StmtId = ast::Id<ast::StmtTag>;
+using FunctionId = ast::Id<ast::FunctionTag>;

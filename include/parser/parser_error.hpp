@@ -8,10 +8,13 @@ enum class ParserError : std::uint8_t{
     ExpectedSemicolon,
     ExpectedLParen,
     ExpectedRParen,
+    ExceptedLBarce,
+    ExceptedRBarce,
     UnexpectedToken,
     UnexpectedEnd,
     OutOfMemory,
     NullExpr,
+    Invalid,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -25,6 +28,10 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "expected '('";
     case ParserError::ExpectedRParen:
         return "expected ')'";
+    case ParserError::ExceptedLBarce:
+        return "expected '{'";
+    case ParserError::ExceptedRBarce:
+        return "expected '}'";
     case ParserError::UnexpectedToken:
         return "unexpected token";
     case ParserError::UnexpectedEnd:
@@ -33,4 +40,6 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "out of memory";
     case ParserError::NullExpr:
         return "node is null";
+    case ParserError::Invalid:
+        return "invalid";
 );

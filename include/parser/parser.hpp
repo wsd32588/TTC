@@ -31,10 +31,13 @@ public:
 
     [[nodiscard]] ExprTable& expressions() noexcept { return expressions_; }
     [[nodiscard]] const ExprTable& expressions() const noexcept { return expressions_; }
+    [[nodiscard]] StmtTable& statement() noexcept {return statement_;}
+    [[nodiscard]] const StmtTable& statement() const noexcept {return statement_;}
     [[nodiscard]] const PPToken& current_token() const noexcept { return current_token_; }
 
     CodeResult<ExprId> expr() noexcept;
-    CodeResult<Stmt*> return_stmt() noexcept;
+    CodeResult<StmtId> stmt() noexcept;
+
     CodeResult<void> dump_expr(ExprId root, DumpFormat format, std::ostream& out) const;
 
 private:
@@ -42,9 +45,13 @@ private:
     CodeResult<ExprId> primary() noexcept;
     CodeResult<ExprId> unary() noexcept;
     CodeResult<ExprId> multiplicative() noexcept;
+    CodeResult<StmtId> return_stmt() noexcept;
+    CodeResult<StmtId> expression_stmt() noexcept;
+    CodeResult<StmtId> compound_stmt() noexcept;
 
-    PPToken current_token_{TokenKind::Invalid};
     Arena arena_{};
     Preprocessor preprocessor_;
+    PPToken current_token_{TokenKind::Invalid};
+    StmtTable statement_{};
     ExprTable expressions_;
 };

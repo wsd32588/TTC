@@ -1,13 +1,108 @@
 #pragma once
 
 #include "ast/id.hpp"
+#include <span>
+#include <vector>
 
-enum class StmtKind {
+enum class StmtKind : std::int8_t {
     Return,
     Expression,
+    Compound,
+};
+
+struct StmtRange {
+    std::uint32_t offset;
+    std::uint32_t count;
 };
 
 struct Stmt {
     StmtKind kind;
-    ExprId expr{};
+
+    // 要么是表达式，要么就是接的子树
+    union{
+        ExprId expr;
+        StmtRange body;
+    };
+};
+
+class StmtTable {
+public:
+    [[nodiscard]] StmtId return_stmt(ExprId expr) {
+        return append(Stmt{
+            .kind = StmtKind::Return,
+            .expr = expr
+        });
+    }
+    [[nodiscard]] StmtId expressions(ExprId expr) {
+        return append(Stmt{
+            .kind = StmtKind::Expression,
+            .expr = expr,
+        });
+    }
+    [[nodiscard]] StmtId compound(
+        std::span<const StmtId> children
+    ) {
+        for (StmtId id : children) {
+            if (!get(id)) {
+                return {};
+            }
+        }
+        std::uint32_t max = std::numeric_limits<std::uint32_t>::max();
+        if (children.size() == max || children_.size() == max) {
+            return {};
+        }
+
+        const auto offset = static_cast<std::uint32_t>(children_.size());
+        const auto count = static_cast<std::uint32_t>(children.size());
+
+        children_.insert(children_.end(), children.begin(), children.end());
+
+        return append(Stmt{
+            .kind = StmtKind::Compound,
+            .body = StmtRange{
+                .offset = offset,
+                .count = count,
+            },
+        });
+    }
+
+    [[nodiscard]] const Stmt* get(StmtId id) const noexcept {
+        return id.index < nodes_.size() ? &nodes_[id.index] : nullptr;
+    }
+
+    [[nodiscard]] std::span<const StmtId> children(
+        StmtId id
+    ) const noexcept {
+        const Stmt* stmt = get(id);
+        if (stmt == nullptr || stmt->kind != StmtKind::Compound) {
+            return {};
+        }
+
+        const std::size_t offset = stmt->body.offset;
+        const std::size_t count = stmt->body.count;
+        if (offset > children_.size() || count > children_.size() - offset) {
+            return {};
+        }
+
+        return std::span<const StmtId>{
+            children_.data() + offset,
+            count,
+        };
+    }
+private:
+    StmtId append(Stmt node) {
+        const StmtId id{
+            static_cast<std::uint32_t>(nodes_.size())
+        };
+
+        if (!id.valid()) {
+            return {};
+        }
+
+        nodes_.push_back(node);
+        return id;
+    }
+
+    std::pmr::vector<Stmt> nodes_;
+    std::pmr::vector<StmtId> children_;
 };

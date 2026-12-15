@@ -108,12 +108,17 @@ bool parser_checks(eval::EvalContext& ctx) {
     files.add("stmts.c", "return 2 + 3 * 4; return -(8 - 3 - 2);");
     Parser parser(files);
     if (!parser.open_main_file("stmts.c")) return false;
-    auto first = parser.return_stmt();
-    auto second = parser.return_stmt();
+    auto first = parser.stmt();
+    auto second = parser.stmt();
     if (!first || !second || parser.current_token().kind != TokenKind::End) return false;
 
-    const ExprId a = first.value()->expr;
-    const ExprId b = second.value()->expr;
+    const auto& statements = parser.statement();
+    const Stmt* first_stmt = statements.get(first.value());
+    const Stmt* second_stmt = statements.get(second.value());
+    if (!first_stmt || first_stmt->kind != StmtKind::Return ||
+        !second_stmt || second_stmt->kind != StmtKind::Return) return false;
+    const ExprId a = first_stmt->expr;
+    const ExprId b = second_stmt->expr;
     auto& table = parser.expressions();
     if (a.index != 4 || table.get(a)->first.index != 0 || table.get(b)->first.index != 5) return false;
     auto dump = [&](ExprId id, DumpFormat format, std::string_view expected) {
@@ -134,9 +139,56 @@ bool parser_checks(eval::EvalContext& ctx) {
     files.add("bad.c", "return 1 + ;");
     Parser bad(files);
     if (!bad.open_main_file("bad.c")) return false;
-    auto invalid = bad.return_stmt();
+    auto invalid = bad.stmt();
     return !invalid && invalid.error() == ParserError::ExpectedExpression &&
            bad.current_token().kind == TokenKind::Semicolon;
+}
+
+bool compound_checks() {
+    FileTable files;
+    files.add("blocks.c", "{} {1+2; {3*4; 5-6;} return 7;} 9;");
+    Parser parser(files);
+    if (!parser.open_main_file("blocks.c")) return false;
+    const auto& table = parser.statement();
+    const auto empty = parser.stmt();
+    if (!empty || !table.get(empty.value()) || table.get(empty.value())->kind != StmtKind::Compound ||
+        !table.children(empty.value()).empty() || parser.current_token().kind != TokenKind::LBrace) {
+        return false;
+    }
+
+    const auto block = parser.stmt();
+    if (!block || parser.current_token().text != "9") return false;
+    const auto outer = table.children(block.value());
+    if (outer.size() != 3) return false;
+    const auto inner = table.children(outer[1]);
+    auto matches_stmt = [&](StmtId id, StmtKind kind, std::string_view expected) {
+        const Stmt* stmt = table.get(id);
+        std::ostringstream out;
+        return stmt && stmt->kind == kind && parser.dump_expr(stmt->expr, DumpFormat::SExpr, out)
+               && out.str() == expected;
+    };
+    if (inner.size() != 2 || !matches_stmt(outer[0], StmtKind::Expression, "(+ 1 2)") ||
+        !matches_stmt(inner[0], StmtKind::Expression, "(* 3 4)") ||
+        !matches_stmt(inner[1], StmtKind::Expression, "(- 5 6)") ||
+        !matches_stmt(outer[2], StmtKind::Return, "7")) return false;
+
+    const auto last = parser.stmt();
+    if (!last || !matches_stmt(last.value(), StmtKind::Expression, "9") ||
+        parser.current_token().kind != TokenKind::End) return false;
+
+    const StmtId invalid[] = {block.value(), StmtId{}};
+    return !parser.statement().compound(invalid).valid();
+}
+
+bool statement_error(std::string_view source, ParserError error, TokenKind stopped_at) {
+    FileTable files;
+    files.add("error.c", std::string(source));
+    Parser parser(files);
+    if (!parser.open_main_file("error.c")) return false;
+    const auto result = parser.stmt();
+    if (!result && result.error() == error && parser.current_token().kind == stopped_at) return true;
+    std::cerr << "Wrong error or token for " << source << '\n';
+    return false;
 }
 
 bool deep_tree(eval::EvalContext& ctx) {
@@ -178,6 +230,15 @@ int main() {
         std::cerr << "Statement parsing, expression ranges or dump failed\n";
         ++failures;
     }
+    if (!compound_checks()) {
+        std::cerr << "Compound statement shape or token consumption failed\n";
+        ++failures;
+    }
+    if (!statement_error("1 + 2", ParserError::ExpectedSemicolon, TokenKind::End)) ++failures;
+    if (!statement_error("1 2;", ParserError::ExpectedSemicolon, TokenKind::Integer)) ++failures;
+    if (!statement_error("{1}", ParserError::ExpectedSemicolon, TokenKind::RBrace)) ++failures;
+    if (!statement_error("{return 1}", ParserError::ExpectedSemicolon, TokenKind::RBrace)) ++failures;
+    if (!statement_error("{1;", ParserError::UnexpectedEnd, TokenKind::End)) ++failures;
     if (!deep_tree(ctx)) {
         std::cerr << "Deep expression failed\n";
         ++failures;
