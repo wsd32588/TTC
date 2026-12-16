@@ -5,16 +5,20 @@
 #include "result.hpp"
 #include "units/translation.hpp"
 
+#include <cstdint>
 #include <iosfwd>
+#include <optional>
 
 namespace codegen {
-enum class ConstantFolding { Enabled, Disabled };
+enum class ConstantFolding : std::int8_t { Enabled, Disabled };
 
 class x86_64 {
 public:
     x86_64(const TranslationUnit& unit, std::ostream& out,
            ConstantFolding folding = ConstantFolding::Enabled)
-        : unit_(unit), out_(out), folding_(folding) {}
+        : unit_(unit), out_(out) {
+        if (folding == ConstantFolding::Enabled) eval_ctx_.emplace();
+    }
 
     CodeResult<void> generate();
 
@@ -26,19 +30,10 @@ private:
     CodeResult<void> emit_binary(TokenKind op);
 
     void emit(const MInst& inst);
-    void emit_mov(Reg dst, std::int64_t imm);
-    void emit_mov(Reg dst, Reg src);
-    void emit_idiv(Reg r);
-    void emit_cqo();
-    void emit_neg(Reg r);
-    void emit_binop(Opcode op, Reg dst, Reg src);
-    void emit_push(Reg r);
-    void emit_pop(Reg r);
-    void emit_ret();
 
     const TranslationUnit& unit_;
     std::ostream& out_;
-    ConstantFolding folding_;
-    eval::EvalContext eval_ctx_;
+    // 关闭折叠时不构造求值器的两个工作栈。
+    std::optional<eval::EvalContext> eval_ctx_;
 };
 } // namespace codegen

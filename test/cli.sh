@@ -63,6 +63,12 @@ grep -Eq '^[[:space:]]*mov rax, 0$' "$work/zero.s"
 if [[ -n $emit_expr ]]; then
     grep -Eq '^[[:space:]]*imul ' "$work/main-ops.s"
     grep -Eq '^[[:space:]]*idiv ' "$work/signed-ops.s"
+
+    # 如果关闭折叠时仍先求值，编译会因除零失败。这里只汇编，不执行。
+    "$emit_expr" 'int main(void) { return 1 / (3 - 3); }' > "$work/no-fold.s"
+    grep -Eq '^[[:space:]]*sub ' "$work/no-fold.s"
+    grep -Eq '^[[:space:]]*idiv ' "$work/no-fold.s"
+    "$compiler" -c "$work/no-fold.s" -o "$work/no-fold.o"
 fi
 check_program nested 7 'int main(void) { { { return 7; } 1 / 0; } 2 / 0; }'
 check_program nested_expr 7 'int main(void) { 1; { { return 7; } 2; } 1 / 0; }'
@@ -89,6 +95,8 @@ check_error 'invalid token' -S "$samples/function_macro_wrong_arity.c"
 printf '%s\n' 'int f(void) {}' 'int main(void) { return 1 }' > "$work/bad.c"
 check_error ':2: error: expected ;' -S "$work/bad.c"
 printf '%s\n' 'int f(void) { return 2; } int main(void) { return 1 / 0; }' > "$work/bad.c"
+check_error 'division by zero' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { return 1 / (3 - 3); }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
 printf '%s\n' 'int main(void) { return 9223372036854775807 + 1; }' > "$work/bad.c"
 check_error 'overflow' -S "$work/bad.c"
