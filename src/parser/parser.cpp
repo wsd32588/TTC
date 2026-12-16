@@ -35,7 +35,7 @@ CodeResult<ExprId> Parser::primary() noexcept {
         return make_error_code(ParserError::ExpectedExpression);
     }
     advance();
-    return checked_id(expressions_.integer(value));
+    return checked_id(unit_.expressions.integer(value));
 }
 
 CodeResult<ExprId> Parser::unary() noexcept {
@@ -47,7 +47,7 @@ CodeResult<ExprId> Parser::unary() noexcept {
     case TokenKind::Tilde: {
         advance();
         const ExprId rhs = TRY(unary());
-        return checked_id(expressions_.unary(op, rhs));
+        return checked_id(unit_.expressions.unary(op, rhs));
     }
     default:
         return primary();
@@ -62,7 +62,7 @@ CodeResult<ExprId> Parser::multiplicative() noexcept {
         const TokenKind op = current_token_.kind;
         advance();
         const ExprId rhs = TRY(unary());
-        lhs = TRY(checked_id(expressions_.binary(op, lhs, rhs)));
+        lhs = TRY(checked_id(unit_.expressions.binary(op, lhs, rhs)));
     }
     return CodeResult<ExprId>::Ok(lhs);
 }
@@ -74,7 +74,7 @@ CodeResult<ExprId> Parser::expr() noexcept {
         const TokenKind op = current_token_.kind;
         advance();
         const ExprId rhs = TRY(multiplicative());
-        lhs = TRY(checked_id(expressions_.binary(op, lhs, rhs)));
+        lhs = TRY(checked_id(unit_.expressions.binary(op, lhs, rhs)));
     }
     return CodeResult<ExprId>::Ok(lhs);
 }
@@ -124,7 +124,7 @@ CodeResult<FuncDeclId> Parser::function_definition() noexcept {
     const auto params = TRY(parameter_list());
     const StmtId body = TRY(compound_stmt());
 
-    const FuncDeclId id = functions_.add_function(name, ast::int_type, params, body);
+    const FuncDeclId id = unit_.functions.add_function(name, ast::int_type, params, body);
     if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
@@ -155,7 +155,7 @@ CodeResult<StmtId> Parser::compound_stmt() noexcept {
         }
         children.push_back(TRY(stmt()));
     }
-    const StmtId res = statement_.compound(children);
+    const StmtId res = unit_.statements.compound(children);
     if (!res.valid()) {
         return make_error_code(ParserError::Invalid);
     }
@@ -168,7 +168,7 @@ CodeResult<StmtId> Parser::expression_stmt() noexcept {
         return make_error_code(ParserError::ExpectedSemicolon);
     }
 
-    const StmtId id = statement_.expressions(value);
+    const StmtId id = unit_.statements.expressions(value);
     if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
@@ -185,7 +185,7 @@ CodeResult<StmtId> Parser::return_stmt() noexcept {
         return make_error_code(ParserError::ExpectedSemicolon);
     }
 
-    const StmtId id = statement_.return_stmt(value);
+    const StmtId id = unit_.statements.return_stmt(value);
     if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
@@ -223,15 +223,15 @@ CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream&
     switch (format) {
     case DumpFormat::Prefix:
         out << "PreOrder: \n";
-        return traverse_ast<TraversalOrder::PreOrder>(expressions_, root, visitor);
+        return traverse_ast<TraversalOrder::PreOrder>(unit_.expressions, root, visitor);
     case DumpFormat::Infix:
         out << "InOrder: \n";
-        return traverse_ast<TraversalOrder::InOrder>(expressions_, root, visitor);
+        return traverse_ast<TraversalOrder::InOrder>(unit_.expressions, root, visitor);
     case DumpFormat::Postfix:
         out << "PostOrder: \n";
-        return traverse_ast<TraversalOrder::PostOrder>(expressions_, root, visitor);
+        return traverse_ast<TraversalOrder::PostOrder>(unit_.expressions, root, visitor);
     case DumpFormat::SExpr:
-        return traverse_ast<TraversalOrder::Events>(expressions_, root, visit);
+        return traverse_ast<TraversalOrder::Events>(unit_.expressions, root, visit);
     }
     return std::make_error_code(std::errc::invalid_argument);
 }

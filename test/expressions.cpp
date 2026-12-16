@@ -2,6 +2,7 @@
 #include "eval/evaluator.hpp"
 #include "parser/parser.hpp"
 #include "parser/parser_error.hpp"
+#include "units/translation.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -93,33 +94,40 @@ bool check_tree(const Case& test, ExprTable& table, ExprId root, eval::EvalConte
 bool run(const Case& test, eval::EvalContext& ctx) {
     FileTable files;
     files.add("expr.c", std::string(test.source));
-    Parser parser(files);
-    if (!parser.open_main_file("expr.c")) return false;
-    const auto root = parser.expr();
-    if (!root || parser.current_token().kind != TokenKind::End) {
-        std::cerr << "Incomplete parse: " << test.source << '\n';
-        return false;
+    TranslationUnit unit;
+    ExprId root;
+    {
+        Parser parser(files, unit);
+        if (!parser.open_main_file("expr.c")) return false;
+        const auto parsed = parser.expr();
+        if (!parsed || parser.current_token().kind != TokenKind::End) {
+            std::cerr << "Incomplete parse: " << test.source << '\n';
+            return false;
+        }
+        root = parsed.value();
     }
-    return check_tree(test, parser.expressions(), root.value(), ctx);
+    // Parser 销毁后，原 ExprId 仍可用于求值和折叠。
+    return check_tree(test, unit.expressions, root, ctx);
 }
 
 bool parser_checks(eval::EvalContext& ctx) {
     FileTable files;
     files.add("stmts.c", "return 2 + 3 * 4; return -(8 - 3 - 2);");
-    Parser parser(files);
+    TranslationUnit unit;
+    Parser parser(files, unit);
     if (!parser.open_main_file("stmts.c")) return false;
     auto first = parser.stmt();
     auto second = parser.stmt();
     if (!first || !second || parser.current_token().kind != TokenKind::End) return false;
 
-    const auto& statements = parser.statement();
+    const auto& statements = unit.statements;
     const Stmt* first_stmt = statements.get(first.value());
     const Stmt* second_stmt = statements.get(second.value());
     if (!first_stmt || first_stmt->kind != StmtKind::Return ||
         !second_stmt || second_stmt->kind != StmtKind::Return) return false;
     const ExprId a = first_stmt->expr;
     const ExprId b = second_stmt->expr;
-    auto& table = parser.expressions();
+    auto& table = unit.expressions;
     if (a.index != 4 || table.get(a)->first.index != 0 || table.get(b)->first.index != 5) return false;
     auto dump = [&](ExprId id, DumpFormat format, std::string_view expected) {
         std::ostringstream out;
@@ -137,7 +145,8 @@ bool parser_checks(eval::EvalContext& ctx) {
         !dump(a, DumpFormat::SExpr, "(+ 2 (* 3 4))")) return false;
 
     files.add("bad.c", "return 1 + ;");
-    Parser bad(files);
+    TranslationUnit bad_unit;
+    Parser bad(files, bad_unit);
     if (!bad.open_main_file("bad.c")) return false;
     auto invalid = bad.stmt();
     return !invalid && invalid.error() == ParserError::ExpectedExpression &&
@@ -147,9 +156,10 @@ bool parser_checks(eval::EvalContext& ctx) {
 bool compound_checks() {
     FileTable files;
     files.add("blocks.c", "{} {1+2; {3*4; 5-6;} return 7;} 9;");
-    Parser parser(files);
+    TranslationUnit unit;
+    Parser parser(files, unit);
     if (!parser.open_main_file("blocks.c")) return false;
-    const auto& table = parser.statement();
+    const auto& table = unit.statements;
     const auto empty = parser.stmt();
     if (!empty || !table.get(empty.value()) || table.get(empty.value())->kind != StmtKind::Compound ||
         !table.children(empty.value()).empty() || parser.current_token().kind != TokenKind::LBrace) {
@@ -177,13 +187,14 @@ bool compound_checks() {
         parser.current_token().kind != TokenKind::End) return false;
 
     const StmtId invalid[] = {block.value(), StmtId{}};
-    return !parser.statement().compound(invalid).valid();
+    return !unit.statements.compound(invalid).valid();
 }
 
 bool statement_error(std::string_view source, ParserError error, TokenKind stopped_at) {
     FileTable files;
     files.add("error.c", std::string(source));
-    Parser parser(files);
+    TranslationUnit unit;
+    Parser parser(files, unit);
     if (!parser.open_main_file("error.c")) return false;
     const auto result = parser.stmt();
     if (!result && result.error() == error && parser.current_token().kind == stopped_at) return true;
@@ -198,11 +209,12 @@ bool deep_tree(eval::EvalContext& ctx) {
     for (int i = 0; i < depth; ++i) text += "+1";
     FileTable files;
     files.add("deep.c", text);
-    Parser parser(files);
+    TranslationUnit unit;
+    Parser parser(files, unit);
     if (!parser.open_main_file("deep.c")) return false;
     const auto result = parser.expr();
     if (!result || parser.current_token().kind != TokenKind::End) return false;
-    auto& table = parser.expressions();
+    auto& table = unit.expressions;
     const ExprId root = result.value();
     if (table.size() != depth * 2 + 1 || table.get(root)->first.index != 0) return false;
     std::ostringstream out;

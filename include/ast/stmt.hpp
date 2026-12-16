@@ -30,6 +30,9 @@ struct Stmt {
 
 class StmtTable {
 public:
+    explicit StmtTable(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+        : nodes_(resource), children_(resource) {}
+
     [[nodiscard]] StmtId return_stmt(ExprId expr) {
         return append(Stmt{
             .kind = StmtKind::Return,

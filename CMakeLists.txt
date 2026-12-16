@@ -85,9 +85,12 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
        AND NOT CMAKE_CROSSCOMPILING)
+        add_executable(test_emit_expr test/emit_expr.cpp)
+        target_link_libraries(test_emit_expr PRIVATE project_warnings ttc_frontend ttc_codegen)
         add_test(NAME cli.x86_64
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/cli.sh"
                     "$<TARGET_FILE:ttc>" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/Testing/cli"
+                    "$<TARGET_FILE:test_emit_expr>"
         )
     endif()
 endif()

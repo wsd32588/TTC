@@ -31,6 +31,7 @@ enum class Reg : std::uint8_t {
     Rdx,
     Rsp,
     Rbp,
+    Al,
 };
 
 [[nodiscard]] constexpr std::string_view reg_str(Reg r) noexcept {
@@ -43,6 +44,7 @@ enum class Reg : std::uint8_t {
         case Reg::Rdx: return "rdx";
         case Reg::Rsp: return "rsp";
         case Reg::Rbp: return "rbp";
+        case Reg::Al:  return "al";
         default:       return "invalid";
     }
 }

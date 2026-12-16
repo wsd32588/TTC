@@ -25,6 +25,9 @@ struct FunctionDecl {
 
 class FuncTable {
 public:
+    explicit FuncTable(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+        : functions_(resource), params_(resource) {}
+
     // 每个函数占一行。形参从表外的临时数组复制到 params_，追加后用编号重新取视图。
     [[nodiscard]] FuncDeclId add_function(
         std::string_view name,

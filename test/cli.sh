@@ -4,14 +4,13 @@ set -euo pipefail
 ttc=$1
 compiler=$2
 work=$3
+emit_expr=${4:-}
 samples=$(dirname "$0")
 mkdir -p "$work"
 
-check_program() {
-    local name=$1 expected=$2 source=$3 functions=${4:-1}
+check_binary() {
+    local name=$1 expected=$2 functions=${3:-1}
     local base="$work/$name"
-    printf '%s\n' "$source" > "$base.c"
-    "$ttc" -S "$base.c" > "$base.s"
     "$compiler" "$base.s" -o "$base"
 
     local status=0
@@ -23,6 +22,22 @@ check_program() {
     if [[ $(grep -cE '^[[:space:]]*ret[[:space:]]*$' "$base.s") != "$functions" ]]; then
         echo "$name has an unexpected number of ret instructions" >&2
         exit 1
+    fi
+}
+
+check_program() {
+    local name=$1 expected=$2 source=$3 functions=${4:-1}
+    printf '%s\n' "$source" > "$work/$name.c"
+    "$ttc" -S "$work/$name.c" > "$work/$name.s"
+    check_binary "$name" "$expected" "$functions"
+}
+
+check_expression() {
+    local name=$1 expected=$2 source="int main(void) { return $3; }"
+    check_program "$name" "$expected" "$source"
+    if [[ -n $emit_expr ]]; then
+        "$emit_expr" "$source" > "$work/$name-ops.s"
+        check_binary "$name-ops" "$expected"
     fi
 }
 
@@ -40,7 +55,15 @@ check_error() {
     fi
 }
 
-check_program main 14 'int main(void) { return 2 + 3 * 4; }'
+check_expression main 14 '2 + 3 * 4'
+check_expression zero 0 '3 - 3'
+check_expression signed 30 '(8 - (3 - 2)) * 5 + 2 * (-7 / 3) + (-7 % 3)'
+check_expression unary 3 '!0 + !4294967296 + ~(-3) + +0'
+grep -Eq '^[[:space:]]*mov rax, 0$' "$work/zero.s"
+if [[ -n $emit_expr ]]; then
+    grep -Eq '^[[:space:]]*imul ' "$work/main-ops.s"
+    grep -Eq '^[[:space:]]*idiv ' "$work/signed-ops.s"
+fi
 check_program nested 7 'int main(void) { { { return 7; } 1 / 0; } 2 / 0; }'
 check_program nested_expr 7 'int main(void) { 1; { { return 7; } 2; } 1 / 0; }'
 check_program empty 0 'int main(void) {}'
@@ -67,3 +90,5 @@ printf '%s\n' 'int f(void) {}' 'int main(void) { return 1 }' > "$work/bad.c"
 check_error ':2: error: expected ;' -S "$work/bad.c"
 printf '%s\n' 'int f(void) { return 2; } int main(void) { return 1 / 0; }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { return 9223372036854775807 + 1; }' > "$work/bad.c"
+check_error 'overflow' -S "$work/bad.c"
