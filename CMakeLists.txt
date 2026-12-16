@@ -82,6 +82,11 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_expr_table PRIVATE project_warnings ttc_eval)
     add_test(NAME ast.expr_table COMMAND test_expr_table)
 
+    add_executable(test_ir_instruction test/ir_instruction.cpp)
+    target_include_directories(test_ir_instruction PRIVATE include)
+    target_link_libraries(test_ir_instruction PRIVATE project_warnings)
+    add_test(NAME ir.instruction COMMAND test_ir_instruction)
+
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
        AND NOT CMAKE_CROSSCOMPILING)

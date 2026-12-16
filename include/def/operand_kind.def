@@ -1,0 +1,5 @@
+//       枚举名      原始类型       压缩类型       成员名
+OPERAND(Immediate, std::int64_t, std::int32_t, imm)
+OPERAND(Result,    InstId,       InstId,       result)
+OPERAND(Slot,      SlotId,       SlotId,       slot)
+OPERAND(Label,     LabelId,      LabelId,      label)

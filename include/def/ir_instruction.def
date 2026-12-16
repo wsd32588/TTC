@@ -1,0 +1,20 @@
+// 操作数个数包含槽位和标签。产生的结果由本条指令的 InstId 引用。
+//       操作码      拼写      个数  有结果  可交换  终结基本块
+IROPCODE(Add,       add,       2,   true,   true,   false)
+IROPCODE(Sub,       sub,       2,   true,   false,  false)
+IROPCODE(Mul,       mul,       2,   true,   true,   false)
+IROPCODE(Div,       div,       2,   true,   false,  false)
+IROPCODE(Rem,       rem,       2,   true,   false,  false)
+IROPCODE(Neg,       neg,       1,   true,   false,  false)
+IROPCODE(BitNot,    bitnot,    1,   true,   false,  false)  // ~lhs
+IROPCODE(LogicNot,  logicnot,  1,   true,   false,  false)  // !lhs
+
+IROPCODE(LoadSlot,  load,      1,   true,   false,  false)  // local[lhs]
+IROPCODE(StoreSlot, store,     2,   false,  false,  false)  // local[rhs] = lhs
+IROPCODE(CmpEq,     equ,       2,   true,   true,   false)
+IROPCODE(CmpLt,     lt,        2,   true,   false,  false)
+
+IROPCODE(Label,     label,     1,   false,  false,  false)  // lhs 定义块入口
+IROPCODE(Jmp,       jmp,       1,   false,  false,  true)   // 跳到 lhs
+IROPCODE(BrZero,    zero,      2,   false,  false,  true)   // lhs 为零时跳到 rhs，否则顺序进入下一块
+IROPCODE(Ret,       ret,       1,   false,  false,  true)   // 返回 lhs
