@@ -62,3 +62,53 @@ Operand IRBuilder::lower_expr(ExprId id) {
     if (!status || values.size() != 1) return {};
     return values.back();
 }
+
+CodeResult<bool> IRBuilder::lower_stmt(StmtId id) {
+    const Stmt* value = unit_.statements.get(id);
+    if (!value) {
+        return make_error_code(std::errc::invalid_argument);
+    }
+
+    switch (value->kind) {
+        case StmtKind::Compound: {
+            for (const auto& child : unit_.statements.children(id)) {
+                if (TRY(lower_stmt(child))) {
+                    return CodeResult<bool>::Ok(true);
+                }
+            }
+            return CodeResult<bool>::Ok(false);
+        }
+        case StmtKind::Expression: {
+            if (value->expr.valid()) {
+                if(lower_expr(value->expr).kind == OperandKind::Invalid) {
+                    return CodeResult<bool>::Err(
+                        std::make_error_code(
+                            std::errc::result_out_of_range
+                        )
+                    );
+                }
+            }
+
+            return CodeResult<bool>::Ok(false);
+        }
+        case StmtKind::Return: {
+            const Operand result = lower_expr(value->expr);
+
+            if (result.kind == OperandKind::Invalid) {
+                return std::make_error_code(std::errc::invalid_argument);
+            }
+
+            const InstId ret = function_.append(IROpcode::Ret, result);
+
+            if (!ret.valid()) {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+
+            return CodeResult<bool>::Ok(true);
+        }
+    }
+
+    return CodeResult<bool>::Err(std::make_error_code(
+        std::errc::result_out_of_range
+    ));
+}

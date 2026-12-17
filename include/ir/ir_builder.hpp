@@ -2,6 +2,7 @@
 
 #include "ir/instruction.hpp"
 #include "units/translation.hpp"
+#include "result.hpp"
 
 class IRFunction;
 
@@ -17,7 +18,7 @@ private:
     const TranslationUnit& unit_;
     IRFunction& function_;
 
-    bool lower_stmt(StmtId id);
+    CodeResult<bool> lower_stmt(StmtId id);
 
     IROpcode lower_unary_op(TokenKind op);
     IROpcode lower_binary_op(TokenKind op);
