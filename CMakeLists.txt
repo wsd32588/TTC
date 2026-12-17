@@ -50,6 +50,10 @@ add_library(ttc_frontend STATIC
 target_include_directories(ttc_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_frontend PRIVATE project_warnings)
 
+add_library(ttc_ir STATIC src/ir/dump.cpp)
+target_include_directories(ttc_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ttc_ir PRIVATE project_warnings)
+
 add_library(ttc_codegen STATIC src/codegen/x86_64.cpp)
 target_include_directories(ttc_codegen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_codegen PRIVATE project_warnings ttc_eval)
@@ -99,6 +103,10 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_include_directories(test_ir_constant_limit PRIVATE include)
     target_link_libraries(test_ir_constant_limit PRIVATE project_warnings)
     add_test(NAME ir.constant_limit COMMAND test_ir_constant_limit)
+
+    add_executable(test_ir_dump test/ir_dump.cpp)
+    target_link_libraries(test_ir_dump PRIVATE project_warnings ttc_ir)
+    add_test(NAME ir.dump COMMAND test_ir_dump)
 
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdint>
 #include <memory_resource>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -103,6 +104,11 @@ public:
         return id;
     }
 
+    [[nodiscard]] std::span<const IRInst>
+        instructions() const noexcept {
+        return insts_;
+    }
+
 private:
     [[nodiscard]] ConstId add_constant(std::int64_t value) {
         // UINT32_MAX 是无效编号。即使关闭断言，也必须在窄化和写入前检查。
@@ -112,9 +118,6 @@ private:
         const ConstId id{static_cast<std::uint32_t>(consts_.size())};
         consts_.push_back(value);
         return id;
-    }
-
-    void dump_ir() {
     }
 
     std::pmr::vector<IRInst> insts_;
