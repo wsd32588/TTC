@@ -1,0 +1,82 @@
+#include "ir/ir_builder.hpp"
+#include "ir/dump.hpp"
+#include "ir/function.hpp"
+#include "parser/parser.hpp"
+
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+namespace {
+bool check_expression(std::string_view source, Operand expected, std::string_view expected_ir) {
+    FileTable files;
+    files.add("expr.c", std::string(source));
+    TranslationUnit unit;
+    ExprId root;
+    {
+        Parser parser(files, unit);
+        if (!parser.open_main_file("expr.c")) return false;
+        const auto parsed = parser.expr();
+        if (!parsed || parser.current_token().kind != TokenKind::End) {
+            std::cerr << "Incomplete parse of " << source << '\n';
+            return false;
+        }
+        root = parsed.value();
+    }
+
+    // Parser 已销毁。直接用 AST 生成表达式的 IR，不手动追加指令。
+    IRFunction fn;
+    IRBuilder builder(unit, fn);
+    const Operand value = builder.lower_expr(root);
+    std::ostringstream out;
+    dump_ir(fn, out);
+    const bool matches = value.kind == expected.kind &&
+        (expected.kind == OperandKind::Immediate ? value.imm == expected.imm
+                                                 : value.result == expected.result);
+    if (matches && out.view() == expected_ir) return true;
+
+    std::cerr << "Failed to lower " << source << "\nExpected IR:\n" << expected_ir
+              << "Actual IR:\n" << out.view();
+    if (!matches) std::cerr << "Wrong expression result operand\n";
+    return false;
+}
+
+bool check_failures() {
+    TranslationUnit unit;
+    IRFunction fn;
+    IRBuilder builder(unit, fn);
+    if (builder.lower_expr(ExprId{}).kind != OperandKind::Invalid) return false;
+
+    // 故意构造没有对应 IR 的运算。左侧追加失败后，右侧合法的加法也不应执行。
+    auto& table = unit.expressions;
+    const auto one = table.integer(1);
+    const auto invalid = table.unary(TokenKind::Star, one);
+    const auto two = table.integer(2);
+    const auto three = table.integer(3);
+    const auto sum = table.binary(TokenKind::Plus, two, three);
+    const auto root = table.binary(TokenKind::Plus, invalid, sum);
+    const auto bad_binary = table.binary(TokenKind::Bang, two, three);
+    if (!root.valid() || !bad_binary.valid()) return false;
+    return builder.lower_expr(root).kind == OperandKind::Invalid &&
+           builder.lower_expr(bad_binary).kind == OperandKind::Invalid &&
+           fn.instructions().empty();
+}
+} // namespace
+
+int main() {
+    int failures = 0;
+    if (!check_expression("2 + 3 * 4", result_of(InstId{1}),
+                          "%0 = mul 3, 4\n%1 = add 2, %0\n")) ++failures;
+    if (!check_expression("-(2 + 3)", result_of(InstId{1}),
+                          "%0 = add 2, 3\n%1 = neg %0\n")) ++failures;
+    if (!check_expression("8 - 3 - 2", result_of(InstId{1}),
+                          "%0 = sub 8, 3\n%1 = sub %0, 2\n")) ++failures;
+    if (!check_expression("+5", immediate(5), "")) ++failures;
+    if (!check_expression("+(2 + 3)", result_of(InstId{0}), "%0 = add 2, 3\n")) ++failures;
+    if (!check_failures()) {
+        std::cerr << "Expected lowering to stop on invalid nodes or failed append\n";
+        ++failures;
+    }
+    return failures != 0;
+}

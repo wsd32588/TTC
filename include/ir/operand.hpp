@@ -21,6 +21,14 @@ struct Operand {
     OperandKind kind;
 };
 
+[[nodiscard]] constexpr Operand immediate(std::int64_t value) noexcept {
+    return {.imm = value, .kind = OperandKind::Immediate};
+}
+
+[[nodiscard]] constexpr Operand result_of(InstId id) noexcept {
+    return {.result = id, .kind = OperandKind::Result};
+}
+
 union PackedData {
 #define OPERAND(Name, Wide, Packed, member) Packed member;
 #include "def/operand_kind.def"

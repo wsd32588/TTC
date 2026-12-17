@@ -1,0 +1,5 @@
+TOIRCODE(Plus,   Add)
+TOIRCODE(Minus,  Sub)
+TOIRCODE(Star,   Mul)
+TOIRCODE(Slash,  Div)
+TOIRCODE(Modulo, Rem)

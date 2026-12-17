@@ -1,20 +1,11 @@
 #include "ir/dump.hpp"
 #include "ir/function.hpp"
 
-#include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <string_view>
 
 namespace {
-Operand immediate(std::int64_t value) {
-    return {.imm = value, .kind = OperandKind::Immediate};
-}
-
-Operand result_of(InstId id) {
-    return {.result = id, .kind = OperandKind::Result};
-}
-
 bool check_dump(std::string_view expression, const IRFunction& fn, std::string_view expected) {
     std::ostringstream out;
     dump_ir(fn, out);

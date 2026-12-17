@@ -30,6 +30,9 @@ inline constexpr IROpcodeInfo kIROpcodeTable[] = {
 };
 
 [[nodiscard]] constexpr const IROpcodeInfo* ir_opcode_info(IROpcode op) noexcept {
+    if (op == IROpcode::InValid) {
+        return nullptr;
+    }
     const auto index = static_cast<std::size_t>(op);
     return index < std::size(kIROpcodeTable) ? &kIROpcodeTable[index] : nullptr;
 }

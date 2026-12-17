@@ -114,14 +114,6 @@ int check_id_operands() {
     return failures;
 }
 
-Operand immediate(std::int64_t value) {
-    return {.imm = value, .kind = OperandKind::Immediate};
-}
-
-Operand result_of(InstId id) {
-    return {.result = id, .kind = OperandKind::Result};
-}
-
 int check_append() {
     IRFunction fn;
     // 对应 return 2 + 3 * 4; 后两条指令使用上一条实际返回的编号。

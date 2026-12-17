@@ -1,5 +1,6 @@
 // 操作数个数包含槽位和标签。产生的结果由本条指令的 InstId 引用。
 //       操作码      拼写      个数  有结果  可交换  终结基本块
+IROPCODE(InValid,   Invalid,   0,   false,  false,  false)  //invalid
 IROPCODE(Add,       add,       2,   true,   true,   false)
 IROPCODE(Sub,       sub,       2,   true,   false,  false)
 IROPCODE(Mul,       mul,       2,   true,   true,   false)
