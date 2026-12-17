@@ -90,9 +90,15 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(test_ir_function test/ir_function.cpp)
     target_include_directories(test_ir_function PRIVATE include)
     target_link_libraries(test_ir_function PRIVATE project_warnings)
-    # IRFunction 暂无常量池读取接口，只给这个测试开放访问以核对原值。
+    # 只给这个测试开放访问，以核对指令表和常量池的原始内容。
     target_compile_options(test_ir_function PRIVATE -fno-access-control)
     add_test(NAME ir.function COMMAND test_ir_function)
+
+    # 独立可执行文件，只有这项测试使用缩小的 ConstId 范围。
+    add_executable(test_ir_constant_limit test/ir_constant_limit.cpp)
+    target_include_directories(test_ir_constant_limit PRIVATE include)
+    target_link_libraries(test_ir_constant_limit PRIVATE project_warnings)
+    add_test(NAME ir.constant_limit COMMAND test_ir_constant_limit)
 
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"

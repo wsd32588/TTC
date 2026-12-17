@@ -1,8 +1,11 @@
 #pragma once
 
 #include "instruction.hpp"
-#include "result.hpp"
 
+#include <cassert>
+#include <cstdint>
+#include <memory_resource>
+#include <utility>
 #include <vector>
 
 struct PackedOperand {
@@ -12,7 +15,97 @@ struct PackedOperand {
 
 class IRFunction {
 public:
-    ConstId add_constant(std::int64_t value) {
+    // 对有效输入，Invalid 表示分配不到常量编号。缺省的右操作数由 append 单独处理。
+    [[nodiscard]] PackedOperand pack_operand(const Operand& operand) {
+        if (operand.kind == OperandKind::Immediate && !std::in_range<std::int32_t>(operand.imm)) {
+            const ConstId id = add_constant(operand.imm);
+            if (!id.valid()) {
+                return {};
+            }
+            return {.kind = OperandKind::Constant, .data = {.constant = id}};
+        }
+
+        switch (operand.kind) {
+#define OPERAND(Name, Wide, Packed, member)                         \
+        case OperandKind::Name:                                    \
+            return {.kind = operand.kind,                          \
+                    .data = {.member = static_cast<Packed>(operand.member)}};
+#include "def/operand_kind.def"
+#undef OPERAND
+        case OperandKind::Invalid:
+            return {};
+        case OperandKind::Constant:
+            // Constant 只存在于压缩后的表示中，原始 Operand 没有 constant 成员。
+            break;
+        }
+        assert(false && "pack_operand expects an unpacked operand");
+        return {};
+    }
+
+    [[nodiscard]] Operand unpack_operand(OperandKind kind, const PackedData& data) const noexcept {
+        switch (kind) {
+        case OperandKind::Constant:
+            if (data.constant.index >= consts_.size()) {
+                assert(false && "ConstId out of range");
+                return {};
+            }
+            // 常量池只是大整数的存储位置，读出来仍是完整的 64 位立即数。
+            return {.imm = consts_[data.constant.index], .kind = OperandKind::Immediate};
+        case OperandKind::Invalid:
+            return {};
+#define OPERAND(Name, Wide, Packed, member)                         \
+        case OperandKind::Name:                                    \
+            return {.member = static_cast<Wide>(data.member), .kind = kind};
+#include "def/operand_kind.def"
+#undef OPERAND
+        }
+        assert(false && "unknown packed operand kind");
+        return {};
+    }
+
+    // 失败返回无效 InstId，指令表和常量池都保留追加前的内容。
+    [[nodiscard]] InstId append(IROpcode op, Operand lhs, Operand rhs = {}) {
+        const IROpcodeInfo* info = ir_opcode_info(op);
+        if (!info || lhs.kind == OperandKind::Invalid) {
+            return {};
+        }
+
+        const int count = rhs.kind == OperandKind::Invalid ? 1 : 2;
+        if (count != info->operand_count || insts_.size() >= InstId::invalid) {
+            return {};
+        }
+
+        const auto pool_size = consts_.size();
+        const PackedOperand l_res = pack_operand(lhs);
+        if (l_res.kind == OperandKind::Invalid) {
+            return {};
+        }
+
+        // 一元指令允许右侧留空。二元指令的右侧压缩失败时，撤回左侧刚写入的常量。
+        PackedOperand r_res{};
+        if (count == 2) {
+            r_res = pack_operand(rhs);
+            if (r_res.kind == OperandKind::Invalid) {
+                consts_.resize(pool_size);
+                return {};
+            }
+        }
+
+        const InstId id{static_cast<std::uint32_t>(insts_.size())};
+        insts_.push_back({
+            .op = op,
+            .lhs_kind = l_res.kind,
+            .rhs_kind = r_res.kind,
+            .flags = 0,
+            .lhs = l_res.data,
+            .rhs = r_res.data,
+        });
+        return id;
+    }
+
+private:
+    [[nodiscard]] ConstId add_constant(std::int64_t value) {
+        // UINT32_MAX 是无效编号。即使关闭断言，也必须在窄化和写入前检查。
         if (consts_.size() >= ConstId::invalid) {
             return {};
         }
@@ -21,46 +114,9 @@ public:
         return id;
     }
 
-    void append(IRInst inst) {
-        insts_.push_back(inst);
+    void dump_ir() {
     }
 
-    CodeResult<PackedOperand> pack_operand(
-        const Operand& operand
-    ) {
-        if (operand.kind == OperandKind::Immediate) {
-            if (!std::in_range<std::int32_t>(operand.imm)) {
-            const ConstId id = add_constant(operand.imm);
-
-                return CodeResult<PackedOperand>::Ok({
-                    .kind = OperandKind::Constant,
-                    .data = {.constant = id},
-                });
-            }
-        }
-#define OPERAND(Name, Wide, Packed, member)                     \
-    case OperandKind::Name:                                     \
-        return CodeResult<PackedOperand>::Ok({                  \
-            .kind = OperandKind::Name,                          \
-            .data = {.member = static_cast<Packed>(operand.member)}, \
-        });
-
-        switch (operand.kind) {
-            #include "def/operand_kind.def"
-            case OperandKind::Invalid:
-                return CodeResult<PackedOperand>::Ok({
-                    .kind = OperandKind::Invalid,
-                    .data = {}
-                });
-            case OperandKind::Constant:
-                return CodeResult<PackedOperand>::Ok({
-                    .kind = OperandKind::Constant,
-                    .data = {.imm = static_cast<std::int32_t>(operand.imm)},
-                });
-        }
-    }
-
-private:
     std::pmr::vector<IRInst> insts_;
     std::pmr::vector<std::int64_t> consts_;
 };
