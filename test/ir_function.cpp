@@ -74,6 +74,40 @@ int check_immediates() {
     return failures;
 }
 
+int check_id_operands() {
+    IRFunction fn;
+    int failures = 0;
+    // ID 的最高位也要保留，只有 UINT32_MAX 表示无效编号。
+    constexpr std::uint32_t indices[] = {0, 37, 0x8000'0000U, UINT32_MAX - 1};
+    for (const auto index : indices) {
+        const auto result = fn.pack_operand({.result = InstId{index}, .kind = OperandKind::Result});
+        if (!result || result.value().kind != OperandKind::Result ||
+            result.value().data.result != InstId{index}) {
+            std::cerr << "Expected Result with InstId(" << index << ")\n";
+            ++failures;
+        }
+
+        const auto slot = fn.pack_operand({.slot = SlotId{index}, .kind = OperandKind::Slot});
+        if (!slot || slot.value().kind != OperandKind::Slot ||
+            slot.value().data.slot != SlotId{index}) {
+            std::cerr << "Expected Slot with SlotId(" << index << ")\n";
+            ++failures;
+        }
+
+        const auto label = fn.pack_operand({.label = LabelId{index}, .kind = OperandKind::Label});
+        if (!label || label.value().kind != OperandKind::Label ||
+            label.value().data.label != LabelId{index}) {
+            std::cerr << "Expected Label with LabelId(" << index << ")\n";
+            ++failures;
+        }
+    }
+    if (!fn.consts_.empty()) {
+        std::cerr << "Packing IDs added " << fn.consts_.size() << " constant pool entries\n";
+        ++failures;
+    }
+    return failures;
+}
+
 // 若恢复接收 ConstId 的重载，空池必须拒绝无效编号和越界的 0。
 template<class Function>
 int check_empty_pool() {
@@ -101,6 +135,7 @@ int main() {
         ++failures;
     }
     failures += check_immediates();
+    failures += check_id_operands();
     failures += check_empty_pool<IRFunction>();
     std::cout << failures << " failures\n";
     return failures != 0;

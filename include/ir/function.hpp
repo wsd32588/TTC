@@ -38,11 +38,26 @@ public:
                 });
             }
         }
-
-        return CodeResult<PackedOperand>::Ok({
-            .kind = OperandKind::Immediate,
-            .data = {.imm = static_cast<std::int32_t>(operand.imm)},
+#define OPERAND(Name, Wide, Packed, member)                     \
+    case OperandKind::Name:                                     \
+        return CodeResult<PackedOperand>::Ok({                  \
+            .kind = OperandKind::Name,                          \
+            .data = {.member = static_cast<Packed>(operand.member)}, \
         });
+
+        switch (operand.kind) {
+            #include "def/operand_kind.def"
+            case OperandKind::Invalid:
+                return CodeResult<PackedOperand>::Ok({
+                    .kind = OperandKind::Invalid,
+                    .data = {}
+                });
+            case OperandKind::Constant:
+                return CodeResult<PackedOperand>::Ok({
+                    .kind = OperandKind::Constant,
+                    .data = {.imm = static_cast<std::int32_t>(operand.imm)},
+                });
+        }
     }
 
 private:
