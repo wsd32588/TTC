@@ -92,14 +92,16 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id) {
             return CodeResult<bool>::Ok(false);
         }
         case StmtKind::Return: {
-            const Operand result = lower_expr(value->expr);
-
-            if (result.kind == OperandKind::Invalid) {
-                return std::make_error_code(std::errc::invalid_argument);
+            InstId ret;
+            if (value->expr.valid()) {
+                const Operand result = lower_expr(value->expr);
+                if (result.kind == OperandKind::Invalid) {
+                    return std::make_error_code(std::errc::invalid_argument);
+                }
+                ret = function_.append(IROpcode::Ret, result);
+            } else {
+                ret = function_.append(IROpcode::RetNoValue);
             }
-
-            const InstId ret = function_.append(IROpcode::Ret, result);
-
             if (!ret.valid()) {
                 return std::make_error_code(std::errc::operation_canceled);
             }
@@ -111,4 +113,23 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id) {
     return CodeResult<bool>::Err(std::make_error_code(
         std::errc::result_out_of_range
     ));
+}
+
+CodeResult<void> IRBuilder::lower_function(
+    const FunctionDecl& fn
+) {
+    const bool terminated = TRY(lower_stmt(fn.body));
+
+    if (terminated) {
+        return CodeResult<void>::Ok();
+    }
+
+    // 只有 main 自然结束时隐式返回 0，其他函数不凭空生成返回值。
+    const InstId ret = fn.name == "main"
+        ? function_.append(IROpcode::Ret, immediate(0))
+        : function_.append(IROpcode::RetNoValue);
+    if (!ret.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    return CodeResult<void>::Ok();
 }

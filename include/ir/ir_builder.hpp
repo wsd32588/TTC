@@ -13,6 +13,7 @@ public:
 
     // 成功时返回立即数或指令结果，遍历或追加指令失败时返回 Invalid。
     [[nodiscard]] Operand lower_expr(ExprId id);
+    [[nodiscard]] CodeResult<void> lower_function(const FunctionDecl& fn);
 
 private:
     const TranslationUnit& unit_;

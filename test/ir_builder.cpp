@@ -42,6 +42,33 @@ bool check_expression(std::string_view source, Operand expected, std::string_vie
     return false;
 }
 
+bool check_function(std::string_view source, TypeId return_type, std::string_view expected_ir) {
+    FileTable files;
+    files.add("fn.c", std::string(source));
+    TranslationUnit unit;
+    Parser parser(files, unit);
+    if (!parser.open_main_file("fn.c")) return false;
+    const auto id = parser.function_definition();
+    if (!id || parser.current_token().kind != TokenKind::End) {
+        std::cerr << "Incomplete parse of " << source << '\n';
+        return false;
+    }
+    const auto* decl = unit.functions.get(id.value());
+    if (!decl || decl->return_type != return_type || unit.functions.top_level().size() != 1) {
+        std::cerr << "Incorrect function declaration for " << source << '\n';
+        return false;
+    }
+
+    IRFunction fn;
+    IRBuilder builder(unit, fn);
+    const auto status = builder.lower_function(*decl);
+    std::ostringstream out;
+    dump_ir(fn, out);
+    if (status && out.view() == expected_ir) return true;
+    std::cerr << source << "\nExpected IR:\n" << expected_ir << "Actual IR:\n" << out.view();
+    return false;
+}
+
 bool check_failures() {
     TranslationUnit unit;
     IRFunction fn;
@@ -58,6 +85,9 @@ bool check_failures() {
     const auto root = table.binary(TokenKind::Plus, invalid, sum);
     const auto bad_binary = table.binary(TokenKind::Bang, two, three);
     if (!root.valid() || !bad_binary.valid()) return false;
+    const StmtId children[] = {unit.statements.return_stmt(invalid)};
+    const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children)};
+    if (builder.lower_function(bad) || !fn.instructions().empty()) return false;
     return builder.lower_expr(root).kind == OperandKind::Invalid &&
            builder.lower_expr(bad_binary).kind == OperandKind::Invalid &&
            fn.instructions().empty();
@@ -74,6 +104,13 @@ int main() {
                           "%0 = sub 8, 3\n%1 = sub %0, 2\n")) ++failures;
     if (!check_expression("+5", immediate(5), "")) ++failures;
     if (!check_expression("+(2 + 3)", result_of(InstId{0}), "%0 = add 2, 3\n")) ++failures;
+    if (!check_function("void f(void) {}", ast::void_type, "ret_void\n")) ++failures;
+    if (!check_function("void f(int x) { 1 + 2; { return; } 3 * 4; }",
+                        ast::void_type, "%0 = add 1, 2\nret_void\n")) ++failures;
+    if (!check_function("int f(void) {}", ast::int_type, "ret_void\n")) ++failures;
+    if (!check_function("int main(void) {}", ast::int_type, "ret 0\n")) ++failures;
+    if (!check_function("int main(void) { { return 7; } return 5; }",
+                        ast::int_type, "ret 7\n")) ++failures;
     if (!check_failures()) {
         std::cerr << "Expected lowering to stop on invalid nodes or failed append\n";
         ++failures;

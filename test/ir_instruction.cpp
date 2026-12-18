@@ -26,6 +26,8 @@ static_assert(!ir_opcode_info(Op::Label)->terminator);
 static_assert(ir_opcode_info(Op::Jmp)->terminator);
 static_assert(ir_opcode_info(Op::BrZero)->terminator && ir_opcode_info(Op::BrZero)->operand_count == 2);
 static_assert(ir_opcode_info(Op::Ret)->terminator && !ir_opcode_info(Op::Ret)->has_result);
+constexpr auto* ret_void = ir_opcode_info(Op::RetNoValue);
+static_assert(ret_void->terminator && !ret_void->has_result && ret_void->operand_count == 0);
 static_assert(ir_opcode_info(static_cast<Op>(-1)) == nullptr);
 static_assert(ir_opcode_info(static_cast<Op>(std::size(kIROpcodeTable))) == nullptr);
 } // namespace

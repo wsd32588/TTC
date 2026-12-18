@@ -115,36 +115,45 @@ CodeResult<std::vector<Param>> Parser::parameter_list() noexcept {
     return CodeResult<std::vector<Param>>::Ok(std::move(params));
 }
 
-// function_definition -> int identifier parameter_list compound_stmt
+// function_definition -> (int | void) identifier parameter_list compound_stmt
 CodeResult<FuncDeclId> Parser::function_definition() noexcept {
-    if (!consume(TokenKind::KwInt)) {
-        return make_error_code(ParserError::ExpectedInt);
+    TypeId return_type;
+    if (consume(TokenKind::KwInt)) {
+        return_type = ast::int_type;
+    } else if (consume(TokenKind::KwVoid)) {
+        return_type = ast::void_type;
+    } else {
+        return make_error_code(ParserError::ExpectedReturnType);
     }
     const auto name = TRY(identifier());
+    if (name == "main" && return_type != ast::int_type) {
+        return make_error_code(ParserError::MainMustReturnInt);
+    }
     const auto params = TRY(parameter_list());
-    const StmtId body = TRY(compound_stmt());
+    // 函数体解析完成后才有 FuncDeclId。嵌套语句只需要知道返回类型。
+    const StmtId body = TRY(compound_stmt(return_type));
 
-    const FuncDeclId id = unit_.functions.add_function(name, ast::int_type, params, body);
+    const FuncDeclId id = unit_.functions.add_function(name, return_type, params, body);
     if (!id.valid()) {
         return make_error_code(ParserError::Invalid);
     }
     return CodeResult<FuncDeclId>::Ok(id);
 }
 
-CodeResult<StmtId> Parser::stmt() noexcept {
+CodeResult<StmtId> Parser::stmt(TypeId return_type) noexcept {
     switch (current_token_.kind) {
     case TokenKind::KwReturn:
-        return return_stmt();
+        return return_stmt(return_type);
 
     case TokenKind::LBrace:
-        return compound_stmt();
+        return compound_stmt(return_type);
 
     default:
         return expression_stmt();
     }
 }
 
-CodeResult<StmtId> Parser::compound_stmt() noexcept {
+CodeResult<StmtId> Parser::compound_stmt(TypeId return_type) noexcept {
     if (!consume(TokenKind::LBrace)) {
         return make_error_code(ParserError::ExpectedLBrace);
     }
@@ -153,7 +162,7 @@ CodeResult<StmtId> Parser::compound_stmt() noexcept {
         if (current_token_.kind == TokenKind::End) {
             return make_error_code(ParserError::UnexpectedEnd);
         }
-        children.push_back(TRY(stmt()));
+        children.push_back(TRY(stmt(return_type)));
     }
     const StmtId res = unit_.statements.compound(children);
     if (!res.valid()) {
@@ -176,12 +185,20 @@ CodeResult<StmtId> Parser::expression_stmt() noexcept {
     return CodeResult<StmtId>::Ok(id);
 }
 
-CodeResult<StmtId> Parser::return_stmt() noexcept {
+CodeResult<StmtId> Parser::return_stmt(TypeId return_type) noexcept {
     if (!consume(TokenKind::KwReturn)) {
         return make_error_code(ParserError::ExpectedReturn);
     }
-    const ExprId value = TRY(expr());
+    // return; 没有表达式，保留默认的无效 ExprId。
+    ExprId value{};
+    if (return_type != ast::void_type) {
+        value = TRY(expr());
+    }
     if (!consume(TokenKind::Semicolon)) {
+        if (return_type == ast::void_type && current_token_.kind != TokenKind::RBrace &&
+            current_token_.kind != TokenKind::End) {
+            return make_error_code(ParserError::ReturnValueInVoid);
+        }
         return make_error_code(ParserError::ExpectedSemicolon);
     }
 

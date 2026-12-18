@@ -102,7 +102,11 @@ int main() {
         ParserError error;
         TokenKind stopped_at;
     } cases[] = {
-        {"f(void) {}", E::ExpectedInt, K::Identifier},
+        {"f(void) {}", E::ExpectedReturnType, K::Identifier},
+        {"void main(void) {}", E::MainMustReturnInt, K::LParen},
+        {"void f(void) { { return 1; } }", E::ReturnValueInVoid, K::Integer},
+        {"void f(void) { return }", E::ExpectedSemicolon, K::RBrace},
+        {"int f(void) { return; }", E::ExpectedExpression, K::Semicolon},
         {"int (void) {}", E::ExpectedIdentifier, K::LParen},
         {"int f {}", E::ExpectedLParen, K::LBrace},
         {"int f(int) {}", E::ExpectedIdentifier, K::RParen},

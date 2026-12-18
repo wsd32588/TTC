@@ -178,7 +178,7 @@ int check_append_constants() {
 int check_append_arity() {
     int failures = 0;
     // 用需要入池的大整数，确认失败时还没开始压缩操作数。
-    for (const auto op : {IROpcode::Mul, IROpcode::Add, IROpcode::Ret}) {
+    for (const auto op : {IROpcode::Mul, IROpcode::Add, IROpcode::Ret, IROpcode::RetNoValue}) {
         IRFunction fn;
         const Operand rhs = op == IROpcode::Ret ? immediate(4) : Operand{};
         const InstId id = fn.append(op, immediate(repeated), rhs);
@@ -187,6 +187,16 @@ int check_append_arity() {
                       << " to reject wrong operand count without modifying either table\n";
             ++failures;
         }
+    }
+    IRFunction fn;
+    if (fn.append(IROpcode::Ret).valid() ||
+        fn.append(IROpcode::Ret, {}, immediate(repeated)).valid() ||
+        fn.append(IROpcode::InValid).valid() ||
+        fn.append(IROpcode::RetNoValue) != InstId{0} || !fn.consts_.empty() || fn.insts_.size() != 1 ||
+        fn.insts_[0].lhs_kind != OperandKind::Invalid ||
+        fn.insts_[0].rhs_kind != OperandKind::Invalid) {
+        std::cerr << "Incorrect handling of missing operands or RetNoValue\n";
+        ++failures;
     }
     return failures;
 }

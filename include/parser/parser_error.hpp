@@ -19,6 +19,9 @@ enum class ParserError : std::uint8_t {
     Invalid,
     ExpectedInt,
     ExpectedIdentifier,
+    ExpectedReturnType,
+    ReturnValueInVoid,
+    MainMustReturnInt,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -50,4 +53,10 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "expected 'int'";
     case ParserError::ExpectedIdentifier:
         return "expected identifier";
+    case ParserError::ExpectedReturnType:
+        return "expected 'int' or 'void' as function return type";
+    case ParserError::ReturnValueInVoid:
+        return "void function cannot return a value";
+    case ParserError::MainMustReturnInt:
+        return "main must return int";
 );

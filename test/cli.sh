@@ -79,6 +79,7 @@ check_program plain_expr 4 'int main(void) { 9; return 4; }'
 check_program inner_expr 7 'int main(void) { { 1 + 2; } return 7; }'
 check_program early 7 'int main(void) { return 7; return 8; }'
 check_program multi 4 'int f(void) { return 3; } int main(void) { return 4; }' 2
+check_program void_returns 14 'void f(void) { { return; } 1 / 0; } void g(int x) {} int main(void) { return 2 + 3 * 4; }' 3
 check_program macro 3 '#define N(x) ((x) + 2)
 #define ADD(a, b) ((a) + (b))
 int main() { ADD(1, 3); return N(1); }'

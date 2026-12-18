@@ -26,4 +26,5 @@ using TypeId = ast::Id<ast::TypeTag>;
 
 namespace ast {
 inline constexpr TypeId int_type{0};
+inline constexpr TypeId void_type{1};
 } // namespace ast

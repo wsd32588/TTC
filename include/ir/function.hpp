@@ -16,7 +16,7 @@ struct PackedOperand {
 
 class IRFunction {
 public:
-    // 对有效输入，Invalid 表示分配不到常量编号。缺省的右操作数由 append 单独处理。
+    // 对有效输入，Invalid 表示分配不到常量编号。缺省操作数由 append 单独处理。
     [[nodiscard]] PackedOperand pack_operand(const Operand& operand) {
         if (operand.kind == OperandKind::Immediate && !std::in_range<std::int32_t>(operand.imm)) {
             const ConstId id = add_constant(operand.imm);
@@ -65,26 +65,32 @@ public:
     }
 
     // 失败返回无效 InstId，指令表和常量池都保留追加前的内容。
-    [[nodiscard]] InstId append(IROpcode op, Operand lhs, Operand rhs = {}) {
+    [[nodiscard]] InstId append(IROpcode op, Operand lhs = {}, Operand rhs = {}) {
         const IROpcodeInfo* info = ir_opcode_info(op);
-        if (!info || lhs.kind == OperandKind::Invalid) {
+        if (!info || insts_.size() >= InstId::invalid) {
             return {};
         }
 
-        const int count = rhs.kind == OperandKind::Invalid ? 1 : 2;
-        if (count != info->operand_count || insts_.size() >= InstId::invalid) {
+        // 先检查位置再压缩。零元指令两侧都为空，一元指令只能使用左侧。
+        const auto count = info->operand_count;
+        const bool has_lhs = lhs.kind != OperandKind::Invalid;
+        const bool has_rhs = rhs.kind != OperandKind::Invalid;
+        if (count > 2 || has_lhs != (count >= 1) || has_rhs != (count == 2)) {
             return {};
         }
 
         const auto pool_size = consts_.size();
-        const PackedOperand l_res = pack_operand(lhs);
-        if (l_res.kind == OperandKind::Invalid) {
-            return {};
+        PackedOperand l_res{};
+        if (has_lhs) {
+            l_res = pack_operand(lhs);
+            if (l_res.kind == OperandKind::Invalid) {
+                return {};
+            }
         }
 
-        // 一元指令允许右侧留空。二元指令的右侧压缩失败时，撤回左侧刚写入的常量。
+        // 二元指令的右侧压缩失败时，撤回左侧刚写入的常量。
         PackedOperand r_res{};
-        if (count == 2) {
+        if (has_rhs) {
             r_res = pack_operand(rhs);
             if (r_res.kind == OperandKind::Invalid) {
                 consts_.resize(pool_size);
