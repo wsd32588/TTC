@@ -126,6 +126,9 @@ public:
         return param_types_;
     }
 
+    size_t consts_size() const noexcept{
+        return consts_.size();
+    }
     void set_signature(
         std::string_view name,
         TypeId return_type,

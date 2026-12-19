@@ -53,6 +53,7 @@ target_link_libraries(ttc_frontend PRIVATE project_warnings)
 add_library(ttc_ir STATIC
     src/ir/dump.cpp
     src/ir/ir_builder.cpp
+    src/ir/verify.cpp
 )
 target_include_directories(ttc_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_ir PRIVATE project_warnings)
@@ -131,6 +132,12 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(test_ir_module test/ir_module.cpp)
     target_link_libraries(test_ir_module PRIVATE project_warnings ttc_frontend ttc_ir)
     add_test(NAME ir.module COMMAND test_ir_module)
+
+    add_executable(test_ir_verify test/ir_verify.cpp)
+    target_link_libraries(test_ir_verify PRIVATE project_warnings ttc_frontend ttc_ir)
+    # 仅测试代码可以构造 append() 已经拦截的非法指令。
+    target_compile_options(test_ir_verify PRIVATE -fno-access-control)
+    add_test(NAME ir.verify COMMAND test_ir_verify)
 
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
