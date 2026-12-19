@@ -1,0 +1,41 @@
+#include "ast/builtin_type.hpp"
+#include "ir/dump.hpp"
+#include "ir/ir_module.hpp"
+
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <utility>
+
+// 保持已有编号，并用独立的预期值检查名称表和枚举是否对齐。
+static_assert(ast::int_type == TypeId{0});
+static_assert(ast::void_type == TypeId{1});
+static_assert(ast::type_spelling(ast::int_type) == "int");
+static_assert(ast::type_spelling(ast::void_type) == "void");
+static_assert(ast::type_spelling(ast::char_type) == "char");
+static_assert(ast::type_spelling(ast::float_type) == "float");
+static_assert(ast::type_spelling(ast::double_type) == "double");
+
+constexpr TypeId past_end{std::size(ast::kBuiltinTypeNames)};
+static_assert(!ast::is_builtin_type(past_end));
+static_assert(!ast::is_builtin_type(TypeId{}));
+static_assert(ast::type_spelling(past_end) == "<invalid-type>");
+static_assert(ast::type_spelling(TypeId{}) == "<invalid-type>");
+
+int main() {
+    // 直接构造 IR 签名，独立于 Parser 目前支持的声明语法。
+    IRFunction fn;
+    const TypeId params[] = {ast::char_type, ast::float_type, ast::double_type};
+    fn.set_signature("inspect", ast::void_type, params);
+    if (!fn.append(IROpcode::RetNoValue).valid()) return 1;
+
+    IRModule module;
+    module.add_function(std::move(fn));
+    std::ostringstream out;
+    dump_ir(module, out);
+    if (out.view() != "void inspect(char, float, double) {\nret_void\n}\n") {
+        std::cerr << "Unexpected built-in type spelling in IR:\n" << out.view();
+        return 1;
+    }
+    return 0;
+}

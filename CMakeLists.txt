@@ -89,6 +89,10 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_expr_table PRIVATE project_warnings ttc_eval)
     add_test(NAME ast.expr_table COMMAND test_expr_table)
 
+    add_executable(test_builtin_type test/builtin_type.cpp)
+    target_link_libraries(test_builtin_type PRIVATE project_warnings ttc_ir)
+    add_test(NAME ast.builtin_type COMMAND test_builtin_type)
+
     add_executable(test_ir_instruction test/ir_instruction.cpp)
     target_include_directories(test_ir_instruction PRIVATE include)
     target_link_libraries(test_ir_instruction PRIVATE project_warnings)

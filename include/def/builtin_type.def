@@ -1,0 +1,6 @@
+// 枚举名、TypeId 常量、类型拼写。定义顺序决定内置类型编号，新增类型放在末尾。
+BUILTIN_TYPE(Int,    int_type,    "int")
+BUILTIN_TYPE(Void,   void_type,   "void")
+BUILTIN_TYPE(Char,   char_type,   "char")
+BUILTIN_TYPE(Float,  float_type,  "float")
+BUILTIN_TYPE(Double, double_type, "double")
