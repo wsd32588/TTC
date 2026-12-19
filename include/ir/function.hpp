@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory_resource>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -115,6 +116,26 @@ public:
         return insts_;
     }
 
+    std::string_view name() const noexcept {
+        return func_name;
+    }
+    TypeId return_type() const noexcept {
+        return return_type_;
+    }
+    std::span<const TypeId> param_types() const noexcept {
+        return param_types_;
+    }
+
+    void set_signature(
+        std::string_view name,
+        TypeId return_type,
+        std::span<const TypeId> params
+    ) {
+        func_name = name;
+        return_type_ = return_type;
+        param_types_.assign(params.begin(), params.end());
+    }
+
 private:
     [[nodiscard]] ConstId add_constant(std::int64_t value) {
         // UINT32_MAX 是无效编号。即使关闭断言，也必须在窄化和写入前检查。
@@ -128,4 +149,7 @@ private:
 
     std::pmr::vector<IRInst> insts_;
     std::pmr::vector<std::int64_t> consts_;
+    std::pmr::vector<TypeId> param_types_;
+    std::string_view func_name;
+    TypeId return_type_;
 };

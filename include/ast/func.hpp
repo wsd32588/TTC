@@ -59,6 +59,10 @@ public:
         return id.index < functions_.size() ? &functions_[id.index] : nullptr;
     }
 
+    [[nodiscard]] std::span<const Param> params(FunctionDecl decl) const noexcept {
+        return std::span<const Param>{params_}.subspan(decl.param_offset, decl.param_count);
+    }
+
     [[nodiscard]] std::span<const Param> params(FuncDeclId id) const noexcept {
         const FunctionDecl* fn = get(id);
         if (!fn) return {};

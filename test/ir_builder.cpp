@@ -27,8 +27,8 @@ bool check_expression(std::string_view source, Operand expected, std::string_vie
 
     // Parser 已销毁。直接用 AST 生成表达式的 IR，不手动追加指令。
     IRFunction fn;
-    IRBuilder builder(unit, fn);
-    const Operand value = builder.lower_expr(root);
+    IRBuilder builder(unit);
+    const Operand value = builder.lower_expr(root, fn);
     std::ostringstream out;
     dump_ir(fn, out);
     const bool matches = value.kind == expected.kind &&
@@ -59,12 +59,15 @@ bool check_function(std::string_view source, TypeId return_type, std::string_vie
         return false;
     }
 
-    IRFunction fn;
-    IRBuilder builder(unit, fn);
-    const auto status = builder.lower_function(*decl);
+    IRBuilder builder(unit);
+    const auto fn = builder.lower_function(*decl);
+    if (!fn) {
+        std::cerr << source << ": " << fn.error().message() << '\n';
+        return false;
+    }
     std::ostringstream out;
-    dump_ir(fn, out);
-    if (status && out.view() == expected_ir) return true;
+    dump_ir(fn.value(), out);
+    if (out.view() == expected_ir) return true;
     std::cerr << source << "\nExpected IR:\n" << expected_ir << "Actual IR:\n" << out.view();
     return false;
 }
@@ -72,8 +75,9 @@ bool check_function(std::string_view source, TypeId return_type, std::string_vie
 bool check_failures() {
     TranslationUnit unit;
     IRFunction fn;
-    IRBuilder builder(unit, fn);
-    if (builder.lower_expr(ExprId{}).kind != OperandKind::Invalid) return false;
+    IRBuilder builder(unit);
+    if (builder.lower_expr(ExprId{}, fn).kind != OperandKind::Invalid ||
+        !fn.instructions().empty()) return false;
 
     // 故意构造没有对应 IR 的运算。左侧追加失败后，右侧合法的加法也不应执行。
     auto& table = unit.expressions;
@@ -87,9 +91,9 @@ bool check_failures() {
     if (!root.valid() || !bad_binary.valid()) return false;
     const StmtId children[] = {unit.statements.return_stmt(invalid)};
     const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children)};
-    if (builder.lower_function(bad) || !fn.instructions().empty()) return false;
-    return builder.lower_expr(root).kind == OperandKind::Invalid &&
-           builder.lower_expr(bad_binary).kind == OperandKind::Invalid &&
+    if (builder.lower_function(bad)) return false;
+    return builder.lower_expr(root, fn).kind == OperandKind::Invalid &&
+           builder.lower_expr(bad_binary, fn).kind == OperandKind::Invalid &&
            fn.instructions().empty();
 }
 } // namespace

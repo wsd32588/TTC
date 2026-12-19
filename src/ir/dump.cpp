@@ -1,8 +1,18 @@
 #include "ir/dump.hpp"
 #include "ir/function.hpp"
+#include "ir/ir_module.hpp"
+
 #include <ostream>
-namespace{
-static void dump_operand(
+#include <string_view>
+
+namespace {
+constexpr std::string_view type_spelling(TypeId type) noexcept {
+    if (type == ast::int_type) return "int";
+    if (type == ast::void_type) return "void";
+    return "<invalid-type>";
+}
+
+void dump_operand(
     const IRFunction& fn, const OperandKind kind,
     const PackedData data, std::ostream& out
 ) {
@@ -28,7 +38,8 @@ static void dump_operand(
             return;
     }
 }
-}
+} // namespace
+
 void dump_ir(
     const IRFunction& fn,
     std::ostream& out
@@ -56,5 +67,27 @@ void dump_ir(
         }
 
         out << '\n';
+    }
+}
+
+void dump_ir(
+    const IRModule& module, std::ostream& out
+) {
+    const auto functions = module.functions();
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        if (i != 0) out << '\n';
+        const IRFunction& fn = functions[i];
+        out << type_spelling(fn.return_type()) << ' ' << fn.name() << '(';
+
+        // Parser 把 () 和 (void) 都保存为空形参表，转储统一写作 (void)。
+        const auto params = fn.param_types();
+        if (params.empty()) out << "void";
+        for (std::size_t j = 0; j < params.size(); ++j) {
+            if (j != 0) out << ", ";
+            out << type_spelling(params[j]);
+        }
+        out << ") {\n";
+        dump_ir(fn, out);
+        out << "}\n";
     }
 }

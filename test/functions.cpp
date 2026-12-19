@@ -69,7 +69,7 @@ bool multiple_definitions() {
     return xy.size() == 2 && xy[0].name == "x" && xy[1].name == "y" &&
            xy[0].type == ast::int_type && xy[1].type == ast::int_type &&
            table.params(empty).empty() && z.size() == 1 && z[0].name == "z" &&
-           !table.get({}) && !table.get(FuncDeclId{3}) && table.params({}).empty();
+           !table.get({}) && !table.get(FuncDeclId{3}) && table.params(FuncDeclId{}).empty();
 }
 
 bool rejected(std::string_view source, ParserError error, TokenKind stopped_at) {

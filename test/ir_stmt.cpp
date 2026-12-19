@@ -35,8 +35,8 @@ bool check_body(std::string_view source, std::size_t child_count, bool terminate
     }
 
     IRFunction fn;
-    IRBuilder builder(unit, fn);
-    const auto result = builder.lower_stmt(body);
+    IRBuilder builder(unit);
+    const auto result = builder.lower_stmt(body, fn);
     std::ostringstream out;
     dump_ir(fn, out);
     if (result && result.value() == terminated && out.view() == expected_ir) return true;
@@ -62,8 +62,8 @@ bool check_flow() {
 
 bool check_error(const TranslationUnit& unit, StmtId id, std::string_view name) {
     IRFunction fn;
-    IRBuilder builder(unit, fn);
-    const auto result = builder.lower_stmt(id);
+    IRBuilder builder(unit);
+    const auto result = builder.lower_stmt(id, fn);
     if (!result && fn.instructions().empty()) return true;
     std::cerr << name << " expected Err without instructions, got ";
     if (result) std::cerr << "Ok(" << std::boolalpha << result.value() << ')';

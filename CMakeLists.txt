@@ -113,7 +113,7 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 
     add_executable(test_ir_builder test/ir_builder.cpp)
     target_link_libraries(test_ir_builder PRIVATE project_warnings ttc_frontend ttc_ir)
-    # lower_expr 和 lower_stmt 的单元测试需要访问私有接口。
+    # 仅单元测试直接检查 lower_expr 和 lower_function 的返回值。
     target_compile_options(test_ir_builder PRIVATE -fno-access-control)
     add_test(NAME ir.builder COMMAND test_ir_builder)
 
@@ -124,15 +124,9 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_test(NAME ir.stmt_flow COMMAND test_ir_stmt flow)
     add_test(NAME ir.stmt_errors COMMAND test_ir_stmt errors)
 
-    # 提案 001 的公开接口正在开发。可以单独构建 test_ir_module 验收。
     add_executable(test_ir_module test/ir_module.cpp)
     target_link_libraries(test_ir_module PRIVATE project_warnings ttc_frontend ttc_ir)
-    option(TTC_TEST_IR_MODULE "Include the IR module contract in the default build and CTest" OFF)
-    if(TTC_TEST_IR_MODULE)
-        add_test(NAME ir.module COMMAND test_ir_module)
-    else()
-        set_target_properties(test_ir_module PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endif()
+    add_test(NAME ir.module COMMAND test_ir_module)
 
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
