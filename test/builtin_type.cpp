@@ -16,6 +16,22 @@ static_assert(ast::type_spelling(ast::char_type) == "char");
 static_assert(ast::type_spelling(ast::float_type) == "float");
 static_assert(ast::type_spelling(ast::double_type) == "double");
 
+// 用 TypeId 索引布局表时，每行必须与内置类型清单一一对应。
+constexpr ast::BuiltinType layout_order[] = {
+#define TTC_TARGET_LAYOUT(bits, ptr_size, ptr_align)
+#define TTC_TYPE_LAYOUT(Name, size, alignment, sign) ast::BuiltinType::Name,
+#include "def/target_layout.def"
+#undef TTC_TYPE_LAYOUT
+#undef TTC_TARGET_LAYOUT
+};
+static_assert(std::size(layout_order) == std::size(ast::kBuiltinTypeNames));
+static_assert([] {
+    for (std::size_t i = 0; i < std::size(layout_order); ++i) {
+        if (static_cast<std::size_t>(layout_order[i]) != i) return false;
+    }
+    return true;
+}());
+
 constexpr TypeId past_end{std::size(ast::kBuiltinTypeNames)};
 static_assert(!ast::is_builtin_type(past_end));
 static_assert(!ast::is_builtin_type(TypeId{}));

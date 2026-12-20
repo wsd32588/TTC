@@ -14,6 +14,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 自动生成 compile_commands.json，方便 Emacs (eglot / lsp-mode / clangd) 跳转补全
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+include(cmake/TargetLayout.cmake)
+
 # 默认开启 Debug 模式（方便开发期使用 GDB/ASAN 调试）
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
@@ -69,7 +71,7 @@ add_executable(ttc
     src/cli/preprocess.cpp
     src/cli/assembly.cpp
 )
-target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_ir ttc_codegen)
+target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_ir ttc_codegen ttc_layout)
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -91,8 +93,14 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_test(NAME ast.expr_table COMMAND test_expr_table)
 
     add_executable(test_builtin_type test/builtin_type.cpp)
-    target_link_libraries(test_builtin_type PRIVATE project_warnings ttc_ir)
+    target_link_libraries(test_builtin_type PRIVATE project_warnings ttc_ir ttc_layout)
     add_test(NAME ast.builtin_type COMMAND test_builtin_type)
+
+    # 交叉目标也能校验。让目标 C 编译器直接检查生成值，无需链接或运行目标程序。
+    separate_arguments(layout_options NATIVE_COMMAND "${TTC_LAYOUT_FLAGS}")
+    add_test(NAME target.layout
+        COMMAND "${layout_cc}" ${layout_options} -x c -std=c11 -ffreestanding
+                -fsyntax-only "-I${layout_dir}" "${CMAKE_CURRENT_SOURCE_DIR}/test/target_layout.c")
 
     add_executable(test_ir_instruction test/ir_instruction.cpp)
     target_include_directories(test_ir_instruction PRIVATE include)

@@ -1,0 +1,12 @@
+// GCC / Clang 只编译到 -S。约束 i 要求编译期常量，%c 输出不带立即数前缀的数值。
+// 0 代表不适用，1 代表有符号，2 代表无符号。普通 char 也遵守目标编译选项。
+#define SIGN_KIND(T) _Generic((T)0, float: 0, double: 0, long double: 0, \
+                              default: ((T)-1 < (T)0 ? 1 : 2))
+#define MEASURE(Name, T) \
+    __asm__ volatile (".ascii \"TTC_TYPE_LAYOUT(" #Name ", %c0, %c1, %c2)\"" \
+                      : : "i"(sizeof(T)), "i"(_Alignof(T)), "i"(SIGN_KIND(T)))
+
+void ttc_measure_layout(void) {
+    __asm__ volatile (".ascii \"TTC_TARGET_LAYOUT(%c0, %c1, %c2)\""
+                      : : "i"(__CHAR_BIT__), "i"(sizeof(void *)), "i"(_Alignof(void *)));
+@measurements@}
