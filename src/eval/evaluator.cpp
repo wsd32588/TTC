@@ -4,7 +4,7 @@
 #include "eval/arithmetic.hpp"
 
 namespace eval {
-namespace {
+
 using Value = std::int64_t;
 
 CodeResult<Value> eval_unary(TokenKind op, Value rhs) noexcept {
@@ -28,6 +28,7 @@ CodeResult<Value> eval_binary(TokenKind op, Value lhs, Value rhs) noexcept {
     }
 }
 
+namespace {
 // 每次只归约一个节点。无法折叠的子树仍由原编号引用。
 CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexcept {
     const Expr* node = table.get(id);

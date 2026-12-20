@@ -56,7 +56,7 @@ add_library(ttc_ir STATIC
     src/ir/verify.cpp
 )
 target_include_directories(ttc_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc_ir PRIVATE project_warnings)
+target_link_libraries(ttc_ir PRIVATE project_warnings ttc_eval)
 
 add_library(ttc_codegen STATIC src/codegen/x86_64.cpp)
 target_include_directories(ttc_codegen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -69,7 +69,7 @@ add_executable(ttc
     src/cli/preprocess.cpp
     src/cli/assembly.cpp
 )
-target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_codegen)
+target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_ir ttc_codegen)
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -122,6 +122,10 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_ir_builder PRIVATE -fno-access-control)
     add_test(NAME ir.builder COMMAND test_ir_builder)
 
+    add_executable(test_ir_folding test/ir_folding.cpp)
+    target_link_libraries(test_ir_folding PRIVATE project_warnings ttc_frontend ttc_ir)
+    add_test(NAME ir.folding COMMAND test_ir_folding)
+
     add_executable(test_ir_stmt test/ir_stmt.cpp)
     target_link_libraries(test_ir_stmt PRIVATE project_warnings ttc_frontend ttc_ir)
     # lower_stmt 目前是私有函数，只在这个测试中直接验证其返回状态。
@@ -143,7 +147,7 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
        AND NOT CMAKE_CROSSCOMPILING)
         add_executable(test_emit_expr test/emit_expr.cpp)
-        target_link_libraries(test_emit_expr PRIVATE project_warnings ttc_frontend ttc_codegen)
+        target_link_libraries(test_emit_expr PRIVATE project_warnings ttc_frontend ttc_ir ttc_codegen)
         add_test(NAME cli.x86_64
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/cli.sh"
                     "$<TARGET_FILE:ttc>" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/Testing/cli"

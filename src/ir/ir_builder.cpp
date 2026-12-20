@@ -3,6 +3,8 @@
 #include "ast/order.hpp"
 #include "ir/function.hpp"
 #include "ir/ir_module.hpp"
+#include "ir/instruction.hpp"
+#include "eval/evaluator.hpp"
 
 #include <system_error>
 #include <utility>
@@ -30,7 +32,7 @@ IROpcode IRBuilder::lower_binary_op(TokenKind op) {
     }
 }
 
-Operand IRBuilder::lower_expr(ExprId id, IRFunction& target) {
+CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
     values.clear();
     auto visitor = [this, &target](const Expr& node) -> CodeResult<void> {
         if (node.kind == ExprKind::Integer) {
@@ -43,12 +45,52 @@ Operand IRBuilder::lower_expr(ExprId id, IRFunction& target) {
             if (values.empty()) return std::make_error_code(std::errc::invalid_argument);
             // 目前只有整数，一元 + 沿用栈顶的立即数或结果引用。
             if (node.op == TokenKind::Plus) return CodeResult<void>::Ok();
+            if (fold_mode_ && values.back().kind == OperandKind::Immediate) {
+                const auto value = eval::eval_unary(node.op, values.back().imm);
+                if (value) {
+                    values.back() = immediate(value.value());
+                    return CodeResult<void>::Ok();
+                }
+
+                if (*fold_mode_ == eval::EvalMode::Required) {
+                    return value.error();
+                }
+
+                if (value.error() != EvalError::Overflow &&
+                    value.error() != EvalError::DivisionByZero) {
+                    return value.error();
+                }
+            }
+
             inst_id = target.append(lower_unary_op(node.op), values.back());
         } else if (node.kind == ExprKind::Binary) {
             if (values.size() < 2) return std::make_error_code(std::errc::invalid_argument);
             const Operand rhs = values.back();
             values.pop_back();
             const Operand lhs = values.back();
+
+            if (fold_mode_ &&
+                lhs.kind == OperandKind::Immediate &&
+                rhs.kind == OperandKind::Immediate) {
+                const auto value = eval::eval_binary(
+                    node.op, lhs.imm, rhs.imm
+                );
+
+                if (value) {
+                    values.back() = immediate(value.value());
+                    return CodeResult<void>::Ok();
+                }
+
+                if (*fold_mode_ == eval::EvalMode::Required) {
+                    return value.error();
+                }
+
+                if (value.error() != EvalError::Overflow &&
+                    value.error() != EvalError::DivisionByZero) {
+                    return value.error();
+                }
+            }
+
             inst_id = target.append(lower_binary_op(node.op), lhs, rhs);
         } else {
             return std::make_error_code(std::errc::invalid_argument);
@@ -61,8 +103,10 @@ Operand IRBuilder::lower_expr(ExprId id, IRFunction& target) {
     };
 
     const auto status = traverse_ast<TraversalOrder::PostOrder>(unit_.expressions, id, visitor);
-    if (!status || values.size() != 1) return {};
-    return values.back();
+    if (!status) return status.error();
+    if (values.size() != 1) return std::make_error_code(std::errc::invalid_argument);
+
+    return CodeResult<Operand>::Ok(values.back());
 }
 
 CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
@@ -82,7 +126,7 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
         }
         case StmtKind::Expression: {
             if (value->expr.valid()) {
-                if(lower_expr(value->expr, target).kind == OperandKind::Invalid) {
+                if(TRY(lower_expr(value->expr, target)).kind == OperandKind::Invalid) {
                     return CodeResult<bool>::Err(
                         std::make_error_code(
                             std::errc::result_out_of_range
@@ -96,7 +140,7 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
         case StmtKind::Return: {
             InstId ret;
             if (value->expr.valid()) {
-                const Operand result = lower_expr(value->expr, target);
+                const Operand result = TRY(lower_expr(value->expr, target));
                 if (result.kind == OperandKind::Invalid) {
                     return std::make_error_code(std::errc::invalid_argument);
                 }

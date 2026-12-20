@@ -3,6 +3,7 @@
 #include "codegen/x86_64.hpp"
 #include "parser/parser.hpp"
 #include "units/translation.hpp"
+#include "ir/ir_builder.hpp"
 
 #include <iomanip>
 #include <ostream>
@@ -48,7 +49,16 @@ bool write_assembly(
     // 后面的函数可能求值失败，全部生成成功后再写入标准输出。
     std::ostringstream assembly;
     codegen::x86_64 backend(unit, assembly);
-    const auto result = backend.generate();
+    IRBuilder builder(unit, eval::EvalMode::Required);
+    const auto module = builder.lower_module();
+
+    if (!module) {
+        diagnostics << path << ": error: "
+                    << module.error().message() << '\n';
+        return false;
+    }
+
+    const auto result = backend.generate(module.value());
     if (!result) {
         diagnostics << path << ": error: " << result.error().message() << '\n';
         return false;

@@ -75,7 +75,7 @@ bool check_error(const TranslationUnit& unit, StmtId id, std::string_view name) 
 
 bool check_errors() {
     TranslationUnit unit;
-    // 手工构造当前 IR 不支持的一元 *，使 lower_expr 返回 Invalid。
+    // 手工构造当前 IR 不支持的一元 *，检查 lower_expr 的错误能否传到语句层。
     const auto one = unit.expressions.integer(1);
     const auto unsupported = unit.expressions.unary(TokenKind::Star, one);
     const auto expression = unit.statements.expressions(unsupported);

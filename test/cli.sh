@@ -59,9 +59,11 @@ check_expression main 14 '2 + 3 * 4'
 check_expression zero 0 '3 - 3'
 check_expression signed 30 '(8 - (3 - 2)) * 5 + 2 * (-7 / 3) + (-7 % 3)'
 check_expression unary 3 '!0 + !4294967296 + ~(-3) + +0'
+grep -Eq '^[[:space:]]*mov rax, 14$' "$work/main.s"
 grep -Eq '^[[:space:]]*mov rax, 0$' "$work/zero.s"
 if [[ -n $emit_expr ]]; then
     grep -Eq '^[[:space:]]*imul ' "$work/main-ops.s"
+    grep -Eq '^[[:space:]]*add ' "$work/main-ops.s"
     grep -Eq '^[[:space:]]*idiv ' "$work/signed-ops.s"
 
     # 如果关闭折叠时仍先求值，编译会因除零失败。这里只汇编，不执行。

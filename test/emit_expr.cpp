@@ -1,4 +1,5 @@
 #include "codegen/x86_64.hpp"
+#include "ir/ir_builder.hpp"
 #include "parser/parser.hpp"
 #include "units/translation.hpp"
 
@@ -31,8 +32,15 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    codegen::x86_64 backend(unit, std::cout, codegen::ConstantFolding::Disabled);
-    const auto result = backend.generate();
+    // 与正式 -S 走同一条 IR 路径。省略折叠模式，保留运行时算术指令。
+    IRBuilder builder(unit);
+    const auto module = builder.lower_module();
+    if (!module) {
+        std::cerr << module.error().message() << '\n';
+        return 1;
+    }
+    codegen::x86_64 backend(unit, std::cout);
+    const auto result = backend.generate(module.value());
     if (!result) std::cerr << result.error().message() << '\n';
     return result ? 0 : 1;
 }

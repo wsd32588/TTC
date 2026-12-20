@@ -1,3 +1,4 @@
+#include "eval/eval_error.hpp"
 #include "ir/ir_builder.hpp"
 #include "ir/dump.hpp"
 #include "ir/function.hpp"
@@ -28,7 +29,12 @@ bool check_expression(std::string_view source, Operand expected, std::string_vie
     // Parser 已销毁。直接用 AST 生成表达式的 IR，不手动追加指令。
     IRFunction fn;
     IRBuilder builder(unit);
-    const Operand value = builder.lower_expr(root, fn);
+    const auto lowered = builder.lower_expr(root, fn);
+    if (!lowered) {
+        std::cerr << source << ": " << lowered.error().message() << '\n';
+        return false;
+    }
+    const Operand& value = lowered.value();
     std::ostringstream out;
     dump_ir(fn, out);
     const bool matches = value.kind == expected.kind &&
@@ -76,8 +82,7 @@ bool check_failures() {
     TranslationUnit unit;
     IRFunction fn;
     IRBuilder builder(unit);
-    if (builder.lower_expr(ExprId{}, fn).kind != OperandKind::Invalid ||
-        !fn.instructions().empty()) return false;
+    if (builder.lower_expr(ExprId{}, fn) || !fn.instructions().empty()) return false;
 
     // 故意构造没有对应 IR 的运算。左侧追加失败后，右侧合法的加法也不应执行。
     auto& table = unit.expressions;
@@ -92,8 +97,16 @@ bool check_failures() {
     const StmtId children[] = {unit.statements.return_stmt(invalid)};
     const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children)};
     if (builder.lower_function(bad)) return false;
-    return builder.lower_expr(root, fn).kind == OperandKind::Invalid &&
-           builder.lower_expr(bad_binary, fn).kind == OperandKind::Invalid &&
+
+    // 选择性折叠只允许算术异常回退。遇到非法运算符仍应保留求值器的错误。
+    IRBuilder opportunistic(unit, eval::EvalMode::Opportunistic);
+    const auto unary_error = opportunistic.lower_expr(invalid, fn);
+    const auto binary_error = opportunistic.lower_expr(bad_binary, fn);
+    if (unary_error || unary_error.error() != EvalError::InvalidOperator ||
+        binary_error || binary_error.error() != EvalError::InvalidOperator) return false;
+
+    return !builder.lower_expr(root, fn) &&
+           !builder.lower_expr(bad_binary, fn) &&
            fn.instructions().empty();
 }
 } // namespace
