@@ -2,6 +2,8 @@
 
 #include "ast/order.hpp"
 #include "eval/evaluator.hpp"
+#include "codegen/platform.hpp"
+#include "codegen/stack_frame.hpp"
 
 #include <ostream>
 #include <system_error>
@@ -9,6 +11,13 @@
 namespace codegen {
 void dump(std::ostream& os) {
     os << "line 1\n" << "line 2\n";
+}
+
+void x86_64::emit_address(Reg base, std::int32_t disp) {
+    out_ << '[' << reg_str(base);
+    if (disp > 0) out_ << '+';
+    if (disp != 0) out_ << disp;
+    out_ << ']';
 }
 
 void x86_64::emit(const MInst& inst) {
@@ -31,8 +40,18 @@ void x86_64::emit(const MInst& inst) {
         out_ << ' ' << reg_str(inst.dst)
              << ", " << inst.imm;
         break;
-    }
+    case OperandMode::RegMem:
+        out_ << ' ' << reg_str(inst.dst)
+            << ", " << reg_ptr_prefix(inst.dst);
+        emit_address(inst.src, inst.reserved);
+        break;
 
+    case OperandMode::MemReg:
+        out_ << ' ' << reg_ptr_prefix(inst.src);
+        emit_address(inst.dst, inst.reserved);
+        out_ << ", " << reg_str(inst.src);
+        break;
+    }
     out_ << '\n';
 }
 
@@ -40,6 +59,15 @@ CodeResult<void> x86_64::generate() {
     out_ << ".intel_syntax noprefix\n.text\n";
     for (const FunctionDecl& fn : unit_.functions.top_level()) {
         TRY_VOID(emit_function(fn));
+    }
+    out_ << ".section .note.GNU-stack,\"\",@progbits\n";
+    return CodeResult<void>::Ok();
+}
+
+CodeResult<void> x86_64::generate(const IRModule& module) {
+    out_ << ".intel_syntax noprefix\n.text\n";
+    for (const auto& func : module.functions()) {
+        TRY_VOID(emit_function(func));
     }
     out_ << ".section .note.GNU-stack,\"\",@progbits\n";
     return CodeResult<void>::Ok();
@@ -55,6 +83,34 @@ CodeResult<void> x86_64::emit_function(const FunctionDecl& fn) {
             emit(MInst::Mov(Reg::Eax, 0));
         }
         emit(MInst::Ret());
+    }
+
+    return CodeResult<void>::Ok();
+}
+
+CodeResult<void> x86_64::emit_function(const IRFunction& fn) {
+    const auto insts = fn.instructions();
+    /*std::size_t result_count = 0;
+
+    for (std::size_t i = 0; i < insts.size(); ++i) {
+        const auto* info = ir_opcode_info(insts[i].op);
+
+        if (info->has_result) {
+            result_count = i + 1;
+        }
+    }*/
+    const auto frame = TRY(layout_frame(
+        insts.size() - 1,
+        kDefaultPlatform.stack_alignment 
+    ));
+
+    out_ << ".globl " << fn.name() << '\n';
+    out_ << fn.name() << ":\n";
+     
+    emit_prologue(frame.frame_size);
+
+    for (std::uint32_t i = 0; i < insts.size(); ++i) {
+        TRY_VOID(emit_inst(fn, InstId{i}, frame));
     }
 
     return CodeResult<void>::Ok();
@@ -164,5 +220,148 @@ CodeResult<bool> x86_64::emit_stmt(StmtId id) {
         }
     }
     return CodeResult<bool>::Ok(true);
+}
+
+CodeResult<void> x86_64::load_operand(
+    const Operand& operand,
+    Reg dst,
+    const StackFrame& frame
+) {
+    switch (operand.kind) {
+        case OperandKind::Immediate:
+            emit(MInst::Mov(dst, operand.imm));
+            return CodeResult<void>::Ok();
+
+        case OperandKind::Result:
+            emit(MInst::Mov(
+                dst,
+                Reg::Rbp,
+                static_cast<std::int32_t>(
+                    frame.result_offset(operand.result)
+                )
+            ));
+            return CodeResult<void>::Ok();
+        default:
+            return std::make_error_code(
+                std::errc::invalid_argument
+            );
+    }
+}
+
+void x86_64::store_result(
+    InstId id,
+    Reg src,
+    const StackFrame& frame
+) {
+    emit(MInst::Mov(Reg::Rbp,
+        static_cast<std::int32_t>(frame.result_offset(id)),src)
+    );
+}
+
+CodeResult<void> x86_64::emit_inst(
+    const IRFunction& fn,
+    InstId id,
+    const StackFrame& frame
+) {
+    const IRInst& inst = fn.instructions()[id.index];
+
+    switch (inst.op) {
+        case IROpcode::Add:
+        case IROpcode::Sub:
+        case IROpcode::Mul:
+        case IROpcode::Div:
+        case IROpcode::Rem: {
+            const Operand lhs = fn.unpack_operand(
+                inst.lhs_kind, inst.lhs
+            );
+            const Operand rhs = fn.unpack_operand(
+                inst.rhs_kind, inst.rhs
+            );
+            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
+            TRY_VOID(load_operand(rhs, Reg::Rcx, frame));
+            switch (inst.op) {
+            case IROpcode::Sub: {
+                    emit(MInst::Sub(Reg::Rax, Reg::Rcx));
+                    break;
+                }
+                case IROpcode::Add: {
+                    emit(MInst::Add(Reg::Rax, Reg::Rcx));
+                    break;
+                }
+                case IROpcode::Mul: {
+                    emit(MInst::Imul(Reg::Rax, Reg::Rcx));
+                    break;
+                }
+                case IROpcode::Div:
+                case IROpcode::Rem: {
+                    emit(MInst::Cqo());
+                    emit(MInst::Idiv(Reg::Rcx));
+                    if (inst.op == IROpcode::Rem) {
+                        emit(MInst::Mov(Reg::Rax, Reg::Rdx));
+                    }
+                    break;
+                }
+            }
+            store_result(id, Reg::Rax, frame);
+            return CodeResult<void>::Ok();
+        }
+        case IROpcode::Ret: {
+            const Operand lhs = fn.unpack_operand(
+                inst.lhs_kind, inst.lhs
+            );
+            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
+            emit_epilogue();
+            return CodeResult<void>::Ok();
+        }
+        case IROpcode::RetNoValue: {
+            emit_epilogue();
+            return CodeResult<void>::Ok();
+        }
+        case IROpcode::Neg:
+        case IROpcode::BitNot:
+        case IROpcode::LogicNot: {
+            const Operand lhs = fn.unpack_operand(
+                inst.lhs_kind, inst.lhs
+            );
+            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
+            switch (inst.op) {
+                case IROpcode::Neg: {
+                    emit(MInst::Neg(Reg::Rax));
+                    break;
+                }
+                case IROpcode::BitNot: {
+                    emit(MInst::Not(Reg::Rax));
+                    break;
+                }
+                case IROpcode::LogicNot: {
+                    // 假设操作数在 Rax / Eax，结果需要返回 32 位 int (0 或 1)
+                    emit(MInst::Test(Reg::Rax, Reg::Rax)); // 检查 RAX 是否为 0，设置 ZF 标志位
+                    emit(MInst::Sete(Reg::Al));            // 如果等于 0 (ZF=1)，将 AL 置为 1，否则置为 0
+                    emit(MInst::Movzx(Reg::Eax, Reg::Al)); // 将 AL 零扩展到 EAX（顺便自动清零整个 64 位 RAX 的高位
+                }
+            }
+            store_result(id, Reg::Rax, frame);
+                return CodeResult<void>::Ok();
+        }
+      
+        default:
+            return std::make_error_code(
+                std::errc::invalid_argument
+            );
+    }
+}
+
+void x86_64::emit_prologue(std::size_t frame_size) {
+    assert(frame_size <= std::numeric_limits<std::int32_t>::max());
+    emit(MInst::Push(Reg::Rbp));
+    emit(MInst::Mov(Reg::Rbp, Reg::Rsp));
+    if (frame_size != 0) {
+        emit(MInst::Sub(Reg::Rsp, static_cast<std::int32_t>(frame_size)));
+    }
+}
+
+void x86_64::emit_epilogue() {
+    emit(MInst::Leave());
+    emit(MInst::Ret());
 }
 } // namespace codegen
