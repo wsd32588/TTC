@@ -1,6 +1,7 @@
 #include "ast/builtin_type.hpp"
 #include "ir/dump.hpp"
 #include "ir/ir_module.hpp"
+#include "platform/target.hpp"
 
 #include <iostream>
 #include <iterator>
@@ -15,6 +16,11 @@ static_assert(ast::type_spelling(ast::void_type) == "void");
 static_assert(ast::type_spelling(ast::char_type) == "char");
 static_assert(ast::type_spelling(ast::float_type) == "float");
 static_assert(ast::type_spelling(ast::double_type) == "double");
+static_assert(ast::type_spelling(ast::unsigned_long_long_type) == "unsigned long long");
+static_assert(ast::is_builtin_type(platform::size_type));
+static_assert(ast::is_builtin_type(platform::ptrdiff_type));
+static_assert(platform::size_type != platform::ptrdiff_type);
+static_assert(platform::pointer_bits == platform::pointer_size * platform::bits_per_byte);
 
 // 用 TypeId 索引布局表时，每行必须与内置类型清单一一对应。
 constexpr ast::BuiltinType layout_order[] = {

@@ -1,3 +1,6 @@
+#include <stddef.h>
+#include <stdint.h>
+
 // GCC / Clang 只编译到 -S。约束 i 要求编译期常量，%c 输出不带立即数前缀的数值。
 // 0 代表不适用，1 代表有符号，2 代表无符号。普通 char 也遵守目标编译选项。
 #define SIGN_KIND(T) _Generic((T)0, float: 0, double: 0, long double: 0, \
@@ -6,7 +9,74 @@
     __asm__ volatile (".ascii \"TTC_TYPE_LAYOUT(" #Name ", %c0, %c1, %c2)\"" \
                       : : "i"(sizeof(T)), "i"(_Alignof(T)), "i"(SIGN_KIND(T)))
 
+// 由目标编译器判定类型兼容性。同宽的 long 和 long long 仍有不同的 TypeId。
+#define ALIAS(T) \
+    __asm__ volatile (".ascii \"TTC_ALIAS(" #T ", %c0)\"" \
+                      : : "i"(_Generic((T)0, @type_indices@)))
+
+#ifndef __BYTE_ORDER__
+#error Missing target byte order
+#elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define BYTE_ORDER_NAME "Little"
+#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define BYTE_ORDER_NAME "Big"
+#elif __BYTE_ORDER__ == __ORDER_PDP_ENDIAN__
+#define BYTE_ORDER_NAME "Pdp"
+#else
+#error Unsupported byte order
+#endif
+
 void ttc_measure_layout(void) {
     __asm__ volatile (".ascii \"TTC_TARGET_LAYOUT(%c0, %c1, %c2)\""
                       : : "i"(__CHAR_BIT__), "i"(sizeof(void *)), "i"(_Alignof(void *)));
+    __asm__ volatile (".ascii \"TTC_FEATURES(" BYTE_ORDER_NAME ", %c0, %c1)\""
+                      : : "i"(_Alignof(max_align_t)), "i"(__BIGGEST_ALIGNMENT__));
 @measurements@}
+
+void ttc_measure_aliases(void) {
+    ALIAS(size_t);
+    ALIAS(ptrdiff_t);
+    ALIAS(wchar_t);
+    ALIAS(intmax_t);
+    ALIAS(uintmax_t);
+
+    // 精确宽度和能容纳指针的整数类型是可选的。
+#ifdef INTPTR_MAX
+    ALIAS(intptr_t);
+#endif
+#ifdef UINTPTR_MAX
+    ALIAS(uintptr_t);
+#endif
+#ifdef INT8_MAX
+    ALIAS(int8_t);
+#endif
+#ifdef UINT8_MAX
+    ALIAS(uint8_t);
+#endif
+#ifdef INT16_MAX
+    ALIAS(int16_t);
+#endif
+#ifdef UINT16_MAX
+    ALIAS(uint16_t);
+#endif
+#ifdef INT32_MAX
+    ALIAS(int32_t);
+#endif
+#ifdef UINT32_MAX
+    ALIAS(uint32_t);
+#endif
+#ifdef INT64_MAX
+    ALIAS(int64_t);
+#endif
+#ifdef UINT64_MAX
+    ALIAS(uint64_t);
+#endif
+
+#define RANGE_ALIASES(N) \
+    ALIAS(int_least##N##_t); ALIAS(uint_least##N##_t); \
+    ALIAS(int_fast##N##_t);  ALIAS(uint_fast##N##_t)
+    RANGE_ALIASES(8);
+    RANGE_ALIASES(16);
+    RANGE_ALIASES(32);
+    RANGE_ALIASES(64);
+}
