@@ -12,25 +12,26 @@ if(NOT layout_cc)
 endif()
 
 set(layout_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(layout_def "${layout_dir}/def/target_layout.def")
-set(layout_types "${CMAKE_CURRENT_SOURCE_DIR}/include/def/builtin_type.def")
+set(layout_output_dir "${layout_dir}/platform")
+set(layout_def "${layout_output_dir}/target_layout.def")
+set(layout_types "${CMAKE_CURRENT_SOURCE_DIR}/include/ast/builtin_type.def")
 # Makefile 生成器也需要在编译器或参数改变时重新生成。
-file(CONFIGURE OUTPUT "${layout_dir}/layout-options.txt"
+file(CONFIGURE OUTPUT "${layout_output_dir}/layout-options.txt"
      CONTENT "@layout_cc@\n@TTC_LAYOUT_FLAGS@\n" @ONLY)
 
 add_custom_command(
     OUTPUT "${layout_def}"
-    BYPRODUCTS "${layout_dir}/def/target_layout.c" "${layout_dir}/def/target_layout.s"
+    BYPRODUCTS "${layout_output_dir}/target_layout.c" "${layout_output_dir}/target_layout.s"
     COMMAND "${CMAKE_COMMAND}" "-DCC=${layout_cc}" "-DFLAGS=${TTC_LAYOUT_FLAGS}"
             "-DTYPES=${layout_types}" "-DOUTPUT=${layout_def}"
             -P "${CMAKE_CURRENT_LIST_DIR}/GenerateLayout.cmake"
-    DEPENDS "${layout_types}" "${layout_cc}" "${layout_dir}/layout-options.txt"
+    DEPENDS "${layout_types}" "${layout_cc}" "${layout_output_dir}/layout-options.txt"
             "${CMAKE_CURRENT_LIST_DIR}/GenerateLayout.cmake"
             "${CMAKE_CURRENT_LIST_DIR}/target_layout.c.in"
     COMMENT "Measuring C type layout with ${layout_cc} ${TTC_LAYOUT_FLAGS}"
     VERBATIM
 )
 
-# 使用方链接 ttc_layout 即可获得生成顺序和 #include "def/target_layout.def" 的搜索路径。
+# 使用方链接 ttc_layout 即可获得生成顺序和 #include "platform/target_layout.def" 的搜索路径。
 add_library(ttc_layout INTERFACE "${layout_def}")
 target_include_directories(ttc_layout INTERFACE "${layout_dir}")

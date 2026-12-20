@@ -1,6 +1,10 @@
 #pragma once
+
+#include "platform/x86_64_registers.hpp"
+
 #include <array>
-#include "x86_64_instruction.hpp"
+#include <cstddef>
+#include <cstdint>
 
 enum class CallingConvention : std::uint8_t {
     SystemV,
@@ -32,7 +36,8 @@ inline constexpr Platform kLinuxX64{
     },
     .return_reg = Reg::Rax,
     .has_gnu_stack_note = true,
- };
+};
+
 inline constexpr Platform kWindowsX64{
     .convention = CallingConvention::Win64,
     .stack_alignment = 16,

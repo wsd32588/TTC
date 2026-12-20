@@ -14,7 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 自动生成 compile_commands.json，方便 Emacs (eglot / lsp-mode / clangd) 跳转补全
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-include(cmake/TargetLayout.cmake)
+include(cmake/platform/TargetLayout.cmake)
 
 # 默认开启 Debug 模式（方便开发期使用 GDB/ASAN 调试）
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

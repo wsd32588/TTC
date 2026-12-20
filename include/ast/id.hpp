@@ -28,12 +28,12 @@ namespace ast {
 // 内置类型占用从 0 开始的一段 TypeId。函数签名仍统一保存 TypeId。
 enum class BuiltinType : std::uint32_t {
 #define BUILTIN_TYPE(Name, id, spelling) Name,
-#include "def/builtin_type.def"
+#include "ast/builtin_type.def"
 #undef BUILTIN_TYPE
 };
 
 #define BUILTIN_TYPE(Name, id, spelling) \
     inline constexpr TypeId id{static_cast<std::uint32_t>(BuiltinType::Name)};
-#include "def/builtin_type.def"
+#include "ast/builtin_type.def"
 #undef BUILTIN_TYPE
 } // namespace ast

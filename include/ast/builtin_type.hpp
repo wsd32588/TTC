@@ -9,7 +9,7 @@ namespace ast {
 // 表和枚举按同一份定义展开，直接用 TypeId 索引即可。
 inline constexpr std::string_view kBuiltinTypeNames[] = {
 #define BUILTIN_TYPE(Name, id, spelling) spelling,
-#include "def/builtin_type.def"
+#include "ast/builtin_type.def"
 #undef BUILTIN_TYPE
 };
 

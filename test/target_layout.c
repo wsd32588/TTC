@@ -5,7 +5,7 @@ enum {
     bits_per_byte = bits, size_Ptr = pointer_size, align_Ptr = pointer_alignment,
 #define TTC_TYPE_LAYOUT(Name, size, alignment, sign) \
     size_##Name = size, align_##Name = alignment, sign_##Name = sign,
-#include "def/target_layout.def"
+#include "platform/target_layout.def"
 #undef TTC_TYPE_LAYOUT
 #undef TTC_TARGET_LAYOUT
 };

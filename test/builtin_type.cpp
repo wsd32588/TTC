@@ -20,7 +20,7 @@ static_assert(ast::type_spelling(ast::double_type) == "double");
 constexpr ast::BuiltinType layout_order[] = {
 #define TTC_TARGET_LAYOUT(bits, ptr_size, ptr_align)
 #define TTC_TYPE_LAYOUT(Name, size, alignment, sign) ast::BuiltinType::Name,
-#include "def/target_layout.def"
+#include "platform/target_layout.def"
 #undef TTC_TYPE_LAYOUT
 #undef TTC_TARGET_LAYOUT
 };
