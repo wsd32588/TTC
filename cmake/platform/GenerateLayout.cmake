@@ -8,8 +8,15 @@ endif()
 set(measurements "")
 set(names "")
 set(associations "")
+# 第三列是 C 类型（可含多个单词）。第四列是语言层的整数等级，不参与 ABI 探测。
+set(identifier "[A-Za-z_][A-Za-z0-9_]*")
+string(CONCAT builtin_pattern
+    "^[ \t]*BUILTIN_TYPE[ \t]*\\([ \t]*(${identifier})[ \t]*,"
+    "[ \t]*${identifier}[ \t]*,"
+    "[ \t]*(${identifier}([ \t]+${identifier})*)[ \t]*,"
+    "[ \t]*[0-9]+[ \t]*\\)[ \t]*$")
 foreach(row IN LISTS rows)
-    if(NOT row MATCHES "^[ \t]*BUILTIN_TYPE[ \t]*\\([ \t]*([a-zA-Z0-9_]+)[ \t]*,[^,]+,[ \t]*\"([^\"]+)\"[ \t]*\\)")
+    if(NOT row MATCHES "${builtin_pattern}")
         message(FATAL_ERROR "Invalid built-in type: ${row}")
     endif()
     set(name "${CMAKE_MATCH_1}")

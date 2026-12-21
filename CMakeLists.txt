@@ -96,6 +96,18 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_builtin_type PRIVATE project_warnings ttc_ir ttc_layout)
     add_test(NAME ast.builtin_type COMMAND test_builtin_type)
 
+    add_executable(test_integer_promotion test/integer_promotion.cpp)
+    target_link_libraries(test_integer_promotion PRIVATE project_warnings ttc_layout)
+    add_test(NAME sema.integer_promotion COMMAND test_integer_promotion)
+
+    # 跟踪这个具体文件，首次添加 TypeView 时自动启用契约测试。
+    file(GLOB type_view_header CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/sema/type_view.hpp")
+    if(type_view_header)
+        add_executable(test_type_view test/type_view.cpp)
+        target_link_libraries(test_type_view PRIVATE project_warnings ttc_layout)
+        add_test(NAME sema.type_view COMMAND test_type_view)
+    endif()
+
     # 交叉目标也能校验。让目标 C 编译器直接检查生成值，无需链接或运行目标程序。
     separate_arguments(layout_options NATIVE_COMMAND "${TTC_LAYOUT_FLAGS}")
     add_test(NAME target.layout
