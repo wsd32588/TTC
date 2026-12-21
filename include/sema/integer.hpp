@@ -1,19 +1,9 @@
 #pragma once
 #include "ast/id.hpp"
 #include "platform/type_info.hpp"
-#include "ast/builtin_type.hpp"
+#include "sema/type_view.hpp"
 
 namespace sema {
-constexpr unsigned builtin_type_rank(TypeId type) noexcept {
-    switch (type.index) {
-#define BUILTIN_TYPE(Name, id, spelling, rank) \
-        case ast::id.index: return rank;
-#include "ast/builtin_type.def"
-#undef BUILTIN_TYPE
-        default:
-            return 0;
-    }
-}
 
 constexpr TypeId integer_promotion(TypeId type) noexcept {
     const unsigned rank = builtin_type_rank(type);
@@ -34,4 +24,36 @@ constexpr TypeId integer_promotion(TypeId type) noexcept {
     return ast::unsigned_int_type;
 }
 
+constexpr TypeId usual_arithmetic_conversion(
+    TypeId lhs,
+    TypeId rhs
+) noexcept {
+    const auto left = types::reflect(integer_promotion(lhs));
+    const auto right = types::reflect(integer_promotion(rhs));
+
+    if (!left.is_integer() ||
+        !right.is_integer()){
+        return {};
+    }
+
+    if (left.id() == right.id()) {
+        return left.id();
+    }
+
+    bool equal_rank = left.rank() == right.rank();
+    if (!equal_rank) {
+        if (left.is_signed() == right.is_signed()) {
+            return left.rank() > right.rank()
+                ? left.id() : right.id();
+        }
+    }
+
+    const auto s = left.is_signed() ? left : right;
+    const auto u = left.is_signed() ? right : left;
+
+    if (u.rank() >= s.rank()) return u.id();
+    if (s.size() > u.size()) return s.id();
+
+    return s.unsigned_type();
+}
 }

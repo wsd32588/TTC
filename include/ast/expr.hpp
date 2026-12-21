@@ -51,14 +51,14 @@ public:
         return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer}, type);
     }
 
-    [[nodiscard]] ExprId unary(TokenKind op, ExprId rhs) {
+    [[nodiscard]] ExprId unary(TokenKind op, ExprId rhs, TypeId type) {
         const Expr* right = get(rhs);
         if (!right) return {};
         const ExprId first = rhs.index + 1 == size() ? right->first : ExprId{};
-        return append(Expr{.children = {{}, rhs}, .first = first, .kind = ExprKind::Unary, .op = op});
+        return append(Expr{.children = {{}, rhs}, .first = first, .kind = ExprKind::Unary, .op = op}, type);
     }
 
-    [[nodiscard]] ExprId binary(TokenKind op, ExprId lhs, ExprId rhs) {
+    [[nodiscard]] ExprId binary(TokenKind op, ExprId lhs, ExprId rhs, TypeId type) {
         const Expr* left = get(lhs);
         const Expr* right = get(rhs);
         if (!left || !right) return {};
@@ -68,7 +68,7 @@ public:
         if (right->first.valid() && lhs.index + 1 == right->first.index && rhs.index + 1 == size()) {
             first = left->first;
         }
-        return append(Expr{.children = {lhs, rhs}, .first = first, .kind = ExprKind::Binary, .op = op});
+        return append(Expr{.children = {lhs, rhs}, .first = first, .kind = ExprKind::Binary, .op = op}, type);
     }
 
     // 只能自底向上归约。祖先的扫描区间内可以留下旧整数，不能留下已不可达的运算。

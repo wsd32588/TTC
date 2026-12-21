@@ -2,6 +2,7 @@
 #include "ast/order.hpp"
 #include "parser/parser_error.hpp"
 #include "platform/type_info.hpp"
+#include "sema/integer.hpp"
 
 #include <charconv>
 #include <ostream>
@@ -11,6 +12,24 @@ namespace {
 CodeResult<ExprId> checked_id(ExprId id) noexcept {
     if (!id.valid()) return make_error_code(ParserError::OutOfMemory);
     return CodeResult<ExprId>::Ok(id);
+}
+
+CodeResult<ExprId> make_arithmetic(
+    ExprTable& table,
+    TokenKind op,
+    ExprId lhs,
+    ExprId rhs
+) noexcept {
+    const TypeId type = sema::usual_arithmetic_conversion(
+        table.type_of(lhs),
+        table.type_of(rhs)
+    );
+
+    if (!type.valid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+
+    return checked_id(table.binary(op, lhs, rhs, type));
 }
 } // namespace
 
@@ -49,7 +68,14 @@ CodeResult<ExprId> Parser::unary() noexcept {
     case TokenKind::Tilde: {
         advance();
         const ExprId rhs = TRY(unary());
-        return checked_id(unit_.expressions.unary(op, rhs));
+
+        const TypeId operand = unit_.expressions.type_of(rhs);
+
+        const TypeId type = op == TokenKind::Bang
+            ? ast::int_type
+            : sema::integer_promotion(operand);
+
+        return checked_id(unit_.expressions.unary(op, rhs, type));
     }
     default:
         return primary();
@@ -64,7 +90,7 @@ CodeResult<ExprId> Parser::multiplicative() noexcept {
         const TokenKind op = current_token_.kind;
         advance();
         const ExprId rhs = TRY(unary());
-        lhs = TRY(checked_id(unit_.expressions.binary(op, lhs, rhs)));
+        lhs = TRY(make_arithmetic(unit_.expressions, op, lhs, rhs));
     }
     return CodeResult<ExprId>::Ok(lhs);
 }
@@ -76,7 +102,8 @@ CodeResult<ExprId> Parser::expr() noexcept {
         const TokenKind op = current_token_.kind;
         advance();
         const ExprId rhs = TRY(multiplicative());
-        lhs = TRY(checked_id(unit_.expressions.binary(op, lhs, rhs)));
+        
+        lhs = TRY(make_arithmetic(unit_.expressions, op, lhs, rhs));
     }
     return CodeResult<ExprId>::Ok(lhs);
 }

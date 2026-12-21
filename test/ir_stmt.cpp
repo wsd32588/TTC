@@ -77,7 +77,7 @@ bool check_errors() {
     TranslationUnit unit;
     // 手工构造当前 IR 不支持的一元 *，检查 lower_expr 的错误能否传到语句层。
     const auto one = unit.expressions.integer(1, ast::int_type);
-    const auto unsupported = unit.expressions.unary(TokenKind::Star, one);
+    const auto unsupported = unit.expressions.unary(TokenKind::Star, one ,ast::int_type);
     const auto expression = unit.statements.expressions(unsupported);
     const auto ret = unit.statements.return_stmt(unsupported);
     const StmtId children[] = {expression, unit.statements.return_stmt(one)};

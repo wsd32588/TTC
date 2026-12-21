@@ -16,12 +16,12 @@ bool ids_and_visitors() {
     const ExprId bad{1};
     if (zero.index != 0 || table.get({}) || table.get(bad) ||
         table.type_of({}).valid() || table.type_of(bad).valid() ||
-        table.unary(TokenKind::Minus, bad).valid() ||
-        table.binary(TokenKind::Plus, bad, zero).valid() ||
+        table.unary(TokenKind::Minus, bad, ast::int_type).valid() ||
+        table.binary(TokenKind::Plus, bad, zero, ast::int_type).valid() ||
         table.replace_with_integer(bad, 1) || table.size() != 1) return false;
 
     const ExprId one = table.integer(1, ast::int_type);
-    const ExprId sum = table.binary(TokenKind::Plus, zero, one);
+    const ExprId sum = table.binary(TokenKind::Plus, zero, one, ast::int_type);
     // 相同的值可以有不同的类型，扩容后仍应按各自的 ExprId 取回。
     const ExprId long_zero = table.integer(0, ast::long_type);
     for (int i = 0; i < 4096; ++i) {
@@ -46,8 +46,8 @@ bool partial_fold() {
     const ExprId one = table.integer(1, ast::int_type);
     const ExprId a = table.integer(3, ast::int_type);
     const ExprId b = table.integer(3, ast::int_type);
-    const ExprId diff = table.binary(TokenKind::Minus, a, b);
-    const ExprId root = table.binary(TokenKind::Slash, one, diff);
+    const ExprId diff = table.binary(TokenKind::Minus, a, b, ast::int_type);
+    const ExprId root = table.binary(TokenKind::Slash, one, diff, ast::int_type);
     if (table.replace_with_integer(root, 42)) return false;
     eval::EvalContext ctx;
     ctx.mode = eval::EvalMode::Opportunistic;
@@ -58,7 +58,7 @@ bool partial_fold() {
         table.get(diff)->kind != ExprKind::Integer || table.get(diff)->integer_value != 0) return false;
     auto again = eval::fold_expr(table, root, ctx);
     if (!again || again.value()) return false;
-    const ExprId invalid = table.unary(TokenKind::Star, one);
+    const ExprId invalid = table.unary(TokenKind::Star, one, ast::int_type);
     auto op_error = eval::fold_expr(table, invalid, ctx);
     if (op_error || op_error.error() != EvalError::InvalidOperator) return false;
     ctx.mode = eval::EvalMode::Required;
@@ -73,13 +73,13 @@ bool sparse_and_shared() {
     // 插入一棵独立的错误表达式，检查按边遍历不会触碰它。
     const ExprId one = table.integer(1, ast::int_type);
     const ExprId zero = table.integer(0, ast::int_type);
-    const ExprId unrelated = table.binary(TokenKind::Slash, one, zero);
+    const ExprId unrelated = table.binary(TokenKind::Slash, one, zero, ast::int_type);
     const ExprId rhs = table.integer(3, ast::int_type);
-    const ExprId diff = table.binary(TokenKind::Minus, lhs, rhs);
-    const ExprId sum = table.binary(TokenKind::Plus, diff, diff);
+    const ExprId diff = table.binary(TokenKind::Minus, lhs, rhs, ast::int_type);
+    const ExprId sum = table.binary(TokenKind::Plus, diff, diff, ast::int_type);
     if (table.get(diff)->first.valid() || table.get(sum)->first.valid()) return false;
 
-    const ExprId bad = table.binary(TokenKind::Plus, unrelated, sum);
+    const ExprId bad = table.binary(TokenKind::Plus, unrelated, sum, ast::int_type);
     auto failure = eval::fold_expr(table, bad, ctx);
     if (failure || failure.error() != EvalError::DivisionByZero ||
         !ctx.work.empty() || !ctx.values.empty()) return false;

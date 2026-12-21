@@ -1,8 +1,6 @@
 #include "sema/integer.hpp"
 
 #include <iostream>
-
-using sema::builtin_type_rank;
 using sema::integer_promotion;
 
 // 类型编号按登记顺序分配。整数等级由 C 语言规则决定，同宽也可以有不同等级。

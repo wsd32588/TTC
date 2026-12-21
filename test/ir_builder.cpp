@@ -87,12 +87,12 @@ bool check_failures() {
     // 故意构造没有对应 IR 的运算。左侧追加失败后，右侧合法的加法也不应执行。
     auto& table = unit.expressions;
     const auto one = table.integer(1, ast::int_type);
-    const auto invalid = table.unary(TokenKind::Star, one);
+    const auto invalid = table.unary(TokenKind::Star, one, ast::int_type);
     const auto two = table.integer(2, ast::int_type);
     const auto three = table.integer(3, ast::int_type);
-    const auto sum = table.binary(TokenKind::Plus, two, three);
-    const auto root = table.binary(TokenKind::Plus, invalid, sum);
-    const auto bad_binary = table.binary(TokenKind::Bang, two, three);
+    const auto sum = table.binary(TokenKind::Plus, two, three, ast::int_type);
+    const auto root = table.binary(TokenKind::Plus, invalid, sum, ast::int_type);
+    const auto bad_binary = table.binary(TokenKind::Bang, two, three, ast::int_type);
     if (!root.valid() || !bad_binary.valid()) return false;
     const StmtId children[] = {unit.statements.return_stmt(invalid)};
     const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children)};
