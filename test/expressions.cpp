@@ -236,7 +236,7 @@ int main() {
     }
     ExprTable table;
     if (!check_tree({"null node", 0, EvalError::NullNode}, table, {}, ctx)) ++failures;
-    const ExprId invalid = table.unary(TokenKind::Star, table.integer(1));
+    const ExprId invalid = table.unary(TokenKind::Star, table.integer(1, ast::int_type));
     if (!check_tree({"invalid unary", 0, EvalError::InvalidOperator}, table, invalid, ctx)) ++failures;
     if (!parser_checks(ctx)) {
         std::cerr << "Statement parsing, expression ranges or dump failed\n";

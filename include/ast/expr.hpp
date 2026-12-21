@@ -2,7 +2,6 @@
 
 #include "ast/id.hpp"
 #include "lexer/token.hpp"
-
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
@@ -34,7 +33,7 @@ struct Expr {
 class ExprTable {
 public:
     explicit ExprTable(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
-        : nodes_(resource) {}
+        : nodes_(resource), types_(resource) {}
 
     [[nodiscard]] std::size_t size() const noexcept { return nodes_.size(); }
 
@@ -42,8 +41,14 @@ public:
         return id.index < nodes_.size() ? &nodes_[id.index] : nullptr;
     }
 
-    [[nodiscard]] ExprId integer(std::int64_t value) {
-        return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer});
+    TypeId type_of(ExprId id) const noexcept {
+        return id.index < types_.size()
+            ? types_[id.index]
+            : TypeId{};
+    }
+
+    [[nodiscard]] ExprId integer(std::int64_t value, TypeId type) {
+        return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer}, type);
     }
 
     [[nodiscard]] ExprId unary(TokenKind op, ExprId rhs) {
@@ -84,12 +89,14 @@ private:
         return ExprId{static_cast<std::uint32_t>(nodes_.size())};
     }
 
-    ExprId append(Expr node) {
+    ExprId append(Expr node, TypeId type = {}) {
         const ExprId id = next_id();
         if (!id.valid()) return {};
         nodes_.push_back(node);
+        types_.push_back(type);
         return id;
     }
 
     std::pmr::vector<Expr> nodes_;
+    std::pmr::vector<TypeId> types_;
 };

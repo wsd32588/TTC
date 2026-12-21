@@ -2,7 +2,9 @@
 #include "ir/dump.hpp"
 #include "ir/ir_module.hpp"
 #include "platform/target.hpp"
+#include "platform/type_info.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -21,6 +23,14 @@ static_assert(ast::is_builtin_type(platform::size_type));
 static_assert(ast::is_builtin_type(platform::ptrdiff_type));
 static_assert(platform::size_type != platform::ptrdiff_type);
 static_assert(platform::pointer_bits == platform::pointer_size * platform::bits_per_byte);
+
+// 无后缀十进制字面量按目标平台的 int、long、long long 顺序选型。
+static_assert(decimal_literal_type(std::int64_t{3}) == ast::int_type);
+constexpr auto int_bits = type_info(ast::int_type)->size * platform::bits_per_byte;
+constexpr auto long_bits = type_info(ast::long_type)->size * platform::bits_per_byte;
+static_assert(int_bits != 32 || decimal_literal_type(std::int64_t{2147483647}) == ast::int_type);
+static_assert(int_bits != 32 || decimal_literal_type(std::int64_t{2147483648}) ==
+    (long_bits > 32 ? ast::long_type : ast::long_long_type));
 
 // 用 TypeId 索引布局表时，每行必须与内置类型清单一一对应。
 constexpr ast::BuiltinType layout_order[] = {

@@ -50,7 +50,7 @@ add_library(ttc_frontend STATIC
     src/source_file.cpp
 )
 target_include_directories(ttc_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc_frontend PRIVATE project_warnings)
+target_link_libraries(ttc_frontend PRIVATE project_warnings  PUBLIC ttc_layout)
 
 add_library(ttc_ir STATIC
     src/ir/dump.cpp

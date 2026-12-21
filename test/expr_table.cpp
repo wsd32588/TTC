@@ -12,18 +12,23 @@ static_assert(sizeof(eval::EvalFrame) == 8);
 
 bool ids_and_visitors() {
     ExprTable table;
-    const ExprId zero = table.integer(0);
+    const ExprId zero = table.integer(0, ast::int_type);
     const ExprId bad{1};
     if (zero.index != 0 || table.get({}) || table.get(bad) ||
+        table.type_of({}).valid() || table.type_of(bad).valid() ||
         table.unary(TokenKind::Minus, bad).valid() ||
         table.binary(TokenKind::Plus, bad, zero).valid() ||
         table.replace_with_integer(bad, 1) || table.size() != 1) return false;
 
-    const ExprId one = table.integer(1);
+    const ExprId one = table.integer(1, ast::int_type);
     const ExprId sum = table.binary(TokenKind::Plus, zero, one);
+    // 相同的值可以有不同的类型，扩容后仍应按各自的 ExprId 取回。
+    const ExprId long_zero = table.integer(0, ast::long_type);
     for (int i = 0; i < 4096; ++i) {
-        if (!table.integer(i).valid()) return false;
+        if (!table.integer(i, ast::int_type).valid()) return false;
     }
+    if (table.type_of(zero) != ast::int_type || table.type_of(long_zero) != ast::long_type)
+        return false;
     auto result = eval::eval_expr(table, sum);
     if (!result || result.value() != 1 || table.get(sum)->first != zero) return false;
 
@@ -38,9 +43,9 @@ bool ids_and_visitors() {
 
 bool partial_fold() {
     ExprTable table;
-    const ExprId one = table.integer(1);
-    const ExprId a = table.integer(3);
-    const ExprId b = table.integer(3);
+    const ExprId one = table.integer(1, ast::int_type);
+    const ExprId a = table.integer(3, ast::int_type);
+    const ExprId b = table.integer(3, ast::int_type);
     const ExprId diff = table.binary(TokenKind::Minus, a, b);
     const ExprId root = table.binary(TokenKind::Slash, one, diff);
     if (table.replace_with_integer(root, 42)) return false;
@@ -64,12 +69,12 @@ bool partial_fold() {
 bool sparse_and_shared() {
     ExprTable table;
     eval::EvalContext ctx;
-    const ExprId lhs = table.integer(8);
+    const ExprId lhs = table.integer(8, ast::int_type);
     // 插入一棵独立的错误表达式，检查按边遍历不会触碰它。
-    const ExprId one = table.integer(1);
-    const ExprId zero = table.integer(0);
+    const ExprId one = table.integer(1, ast::int_type);
+    const ExprId zero = table.integer(0, ast::int_type);
     const ExprId unrelated = table.binary(TokenKind::Slash, one, zero);
-    const ExprId rhs = table.integer(3);
+    const ExprId rhs = table.integer(3, ast::int_type);
     const ExprId diff = table.binary(TokenKind::Minus, lhs, rhs);
     const ExprId sum = table.binary(TokenKind::Plus, diff, diff);
     if (table.get(diff)->first.valid() || table.get(sum)->first.valid()) return false;

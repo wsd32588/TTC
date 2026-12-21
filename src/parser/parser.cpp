@@ -1,6 +1,7 @@
 #include "parser/parser.hpp"
 #include "ast/order.hpp"
 #include "parser/parser_error.hpp"
+#include "platform/type_info.hpp"
 
 #include <charconv>
 #include <ostream>
@@ -34,8 +35,9 @@ CodeResult<ExprId> Parser::primary() noexcept {
     if (ec != std::errc{} || ptr != end) {
         return make_error_code(ParserError::ExpectedExpression);
     }
+    TypeId type = decimal_literal_type(value);
     advance();
-    return checked_id(unit_.expressions.integer(value));
+    return checked_id(unit_.expressions.integer(value, type));
 }
 
 CodeResult<ExprId> Parser::unary() noexcept {

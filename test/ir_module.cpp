@@ -111,7 +111,7 @@ bool check_local_ids() {
 
 bool check_late_failure() {
     TranslationUnit unit;
-    const auto one = unit.expressions.integer(1);
+    const auto one = unit.expressions.integer(1, ast::int_type);
     const StmtId good[] = {unit.statements.return_stmt(one)};
     const auto first = unit.functions.add_function(
         "first", ast::int_type, {}, unit.statements.compound(good));
