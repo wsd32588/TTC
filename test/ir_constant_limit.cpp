@@ -19,7 +19,7 @@ struct ast::Id<ConstTag> {
 int main() {
     IRFunction fn;
     const Operand small{.imm = 7, .kind = OperandKind::Immediate};
-    const Operand lo{.imm = INT64_MIN, .kind = OperandKind::Immediate};
+    const Operand lo{.imm = static_cast<IntegerValue>(INT64_MIN), .kind = OperandKind::Immediate};
     const Operand hi{.imm = INT64_MAX, .kind = OperandKind::Immediate};
 
     const auto first = fn.pack_operand(lo);

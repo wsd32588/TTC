@@ -1,23 +1,52 @@
 #include "eval/evaluator.hpp"
 
+#include "sema/type_view.hpp"
 #include "ast/expr.hpp"
 #include "eval/arithmetic.hpp"
 
 namespace eval {
 
-using Value = std::int64_t;
+template<typename F>
+CodeResult<IntegerValue> dispatch_integer(
+    TypeId type,
+    F&& fn
+) noexcept {
+    const auto view = types::reflect(type);
 
-CodeResult<Value> eval_unary(TokenKind op, Value rhs) noexcept {
+    if (!view.is_integer() || !view.is_signed()) {
+        return make_error_code(EvalError::InvalidExpression);
+    }
+
+    switch (view.size() * platform::bits_per_byte) {
+    case 32:
+        return fn.template operator()<std::int32_t>();
+    case 64:
+        return fn.template operator()<std::int64_t>();
+    default:
+        return make_error_code(EvalError::InvalidExpression);
+    }
+}
+
+template<std::integral T>
+CodeResult<T> eval_unary(
+    TokenKind op,
+    T rhs
+) noexcept {
     switch (op) {
-    case TokenKind::Plus:  return CodeResult<Value>::Ok(rhs);
+    case TokenKind::Plus:  return CodeResult<T>::Ok(rhs);
     case TokenKind::Minus: return neg(rhs);
-    case TokenKind::Bang:  return CodeResult<Value>::Ok(rhs == 0);
-    case TokenKind::Tilde: return CodeResult<Value>::Ok(~rhs);
+    case TokenKind::Bang:  return CodeResult<T>::Ok(rhs == 0);
+    case TokenKind::Tilde: return CodeResult<T>::Ok(~rhs);
     default: return make_error_code(EvalError::InvalidOperator);
     }
 }
 
-CodeResult<Value> eval_binary(TokenKind op, Value lhs, Value rhs) noexcept {
+template<std::integral T>
+CodeResult<T> eval_binary(
+    TokenKind op,
+    T lhs,
+    T rhs
+) noexcept {
     switch (op) {
     case TokenKind::Plus:   return add(lhs, rhs);
     case TokenKind::Minus:  return sub(lhs, rhs);
@@ -26,6 +55,61 @@ CodeResult<Value> eval_binary(TokenKind op, Value lhs, Value rhs) noexcept {
     case TokenKind::Modulo: return mod(lhs, rhs);
     default: return make_error_code(EvalError::InvalidOperator);
     }
+}
+
+CodeResult<IntegerValue> eval_binary(
+    TypeId type,
+    TokenKind op,
+    IntegerValue lhs,
+    IntegerValue rhs
+) noexcept {
+    const auto result = dispatch_integer(
+            type,
+            [&]<typename T>() -> CodeResult<IntegerValue> {
+                const T value = TRY(eval_binary<T>(
+                    op,
+                    static_cast<T>(lhs),
+                    static_cast<T>(rhs)
+                ));
+
+                return CodeResult<IntegerValue>::Ok(
+                    static_cast<IntegerValue>(value)
+                );
+            }
+        );
+        if (!result) return result.error();
+
+    return CodeResult<IntegerValue>::Ok(
+        static_cast<IntegerValue>(result.value())
+    );
+}
+
+CodeResult<IntegerValue> eval_unary(
+    TypeId type,
+    TokenKind op,
+    IntegerValue rhs
+) noexcept {
+    if (op == TokenKind::Bang) {
+        return CodeResult<IntegerValue>::Ok(rhs == 0);
+    }
+    const auto result = dispatch_integer(
+            type,
+            [&]<typename T>() -> CodeResult<IntegerValue> {
+                const T value = TRY(eval_unary<T>(
+                    op,
+                    static_cast<T>(rhs)
+                ));
+
+                return CodeResult<IntegerValue>::Ok(
+                    static_cast<IntegerValue>(value)
+                );
+            }
+        );
+        if (!result) return result.error();
+
+    return CodeResult<IntegerValue>::Ok(
+        static_cast<IntegerValue>(result.value())
+    );
 }
 
 namespace {
@@ -54,8 +138,12 @@ CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexc
         if (lhs->kind != ExprKind::Integer) return CodeResult<bool>::Ok(false);
     }
 
-    const auto value = lhs ? eval_binary(node->op, lhs->integer_value, rhs->integer_value)
-                           : eval_unary(node->op, rhs->integer_value);
+    const TypeId type = table.type_of(id);
+
+    const auto value = lhs
+        ? eval_binary(type, node->op, lhs->integer_value, rhs->integer_value)
+        : eval_unary(type, node->op, rhs->integer_value);
+
     if (!value) {
         if (mode == EvalMode::Opportunistic &&
             (value.error() == EvalError::DivisionByZero || value.error() == EvalError::Overflow)) {
@@ -111,43 +199,46 @@ CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx
 }
 } // namespace
 
-CodeResult<std::int64_t> eval_expr(const ExprTable& table, ExprId root) noexcept {
+CodeResult<IntegerValue> eval_expr(const ExprTable& table, ExprId root) noexcept {
     const Expr* node = table.get(root);
     if (!node) return make_error_code(EvalError::NullNode);
 
     switch (node->kind) {
     case ExprKind::Integer:
-        return CodeResult<Value>::Ok(node->integer_value);
+        return CodeResult<IntegerValue>::Ok(
+        static_cast<IntegerValue>(node->integer_value)
+        );
     case ExprKind::Unary: {
-        const Value rhs = TRY(eval_expr(table, node->children.rhs));
-        return eval_unary(node->op, rhs);
+        const IntegerValue rhs = TRY(eval_expr(table, node->children.rhs));
+        return eval_unary(table.type_of(root),node->op, rhs);
     }
     case ExprKind::Binary: {
-        const Value lhs = TRY(eval_expr(table, node->children.lhs));
-        const Value rhs = TRY(eval_expr(table, node->children.rhs));
-        return eval_binary(node->op, lhs, rhs);
+        const auto lhs = TRY(eval_expr(table, node->children.lhs));
+        const auto rhs = TRY(eval_expr(table, node->children.rhs));
+
+        return eval_binary(table.type_of(root), node->op, lhs, rhs);
     }
     }
     return make_error_code(EvalError::InvalidExpression);
 }
 
-CodeResult<std::int64_t> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
-    auto finish = [&](ExprId, const Expr& node) -> CodeResult<void> {
+CodeResult<IntegerValue> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
+    auto finish = [&](ExprId id, const Expr& node) -> CodeResult<void> {
         if (node.kind == ExprKind::Integer) {
             ctx.values.push_back(node.integer_value);
         } else if (node.kind == ExprKind::Unary) {
-            ctx.values.back() = TRY(eval_unary(node.op, ctx.values.back()));
+            ctx.values.back() = TRY(eval_unary(table.type_of(id), node.op, ctx.values.back()));
         } else {
-            const Value rhs = ctx.values.back();
+            const IntegerValue rhs = ctx.values.back();
             ctx.values.pop_back();
-            ctx.values.back() = TRY(eval_binary(node.op, ctx.values.back(), rhs));
+            ctx.values.back() = TRY(eval_binary(table.type_of(id), node.op, ctx.values.back(), rhs));
         }
         return CodeResult<void>::Ok();
     };
 
     auto status = run_stack(table, root, ctx, finish);
-    auto result = status ? CodeResult<Value>::Ok(ctx.values.back())
-                         : CodeResult<Value>::Err(status.error());
+    auto result = status ? CodeResult<IntegerValue>::Ok(ctx.values.back())
+                         : CodeResult<IntegerValue>::Err(status.error());
     ctx.clear();
     return result;
 }

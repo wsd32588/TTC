@@ -40,7 +40,7 @@ endif()
 
 add_library(ttc_eval STATIC src/eval/evaluator.cpp)
 target_include_directories(ttc_eval PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc_eval PRIVATE project_warnings)
+target_link_libraries(ttc_eval PRIVATE project_warnings PUBLIC ttc_layout)
 
 add_library(ttc_frontend STATIC
     src/lexer/lexer.cpp

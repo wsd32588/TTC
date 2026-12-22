@@ -52,8 +52,8 @@ constexpr Case cases[] = {
     {"(-9223372036854775807 - 1) % -1", 0, EvalError::Overflow},
 };
 
-bool matches(const Case& test, std::string_view name, CodeResult<I> result) {
-    if (test.error == EvalError{} ? (result && result.value() == test.value)
+bool matches(const Case& test, std::string_view name, CodeResult<IntegerValue> result) {
+    if (test.error == EvalError{} ? (result && result.value() == static_cast<IntegerValue>(test.value))
                                   : (!result && result.error() == make_error_code(test.error))) {
         return true;
     }
@@ -83,7 +83,7 @@ bool check_tree(const Case& test, ExprTable& table, ExprId root, eval::EvalConte
     } else {
         auto again = eval::fold_expr(table, root, ctx);
         if (!folded || folded.value() != was_operator || !again || again.value() ||
-            !node || node->kind != ExprKind::Integer || node->integer_value != test.value) {
+            !node || node->kind != ExprKind::Integer || node->integer_value != static_cast<IntegerValue>(test.value)) {
             std::cerr << "Wrong fold or non-idempotent fold for " << test.source << '\n';
             return false;
         }

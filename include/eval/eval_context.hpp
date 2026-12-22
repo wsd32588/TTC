@@ -1,12 +1,14 @@
 #pragma once
 
 #include "ast/id.hpp"
+#include "integer_value.hpp"
 
 #include <cstdint>
 #include <memory_resource>
 #include <vector>
 
 namespace eval {
+
 enum class EvalStep : std::uint8_t {
     Enter,
     AfterLhs,
@@ -49,7 +51,7 @@ struct EvalContext {
         values.clear();
     }
     std::pmr::vector<EvalFrame> work;
-    std::pmr::vector<std::int64_t> values;
+    std::pmr::vector<IntegerValue> values;
     EvalStage stage = EvalStage::Semantic;
     EvalMode mode = EvalMode::Required;
 };

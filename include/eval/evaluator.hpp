@@ -10,12 +10,15 @@ class ExprTable;
 
 namespace eval {
 
-[[nodiscard]] CodeResult<std::int64_t> eval_expr(
+
+using Value = std::int64_t;
+
+[[nodiscard]] CodeResult<IntegerValue> eval_expr(
     const ExprTable& table,
     ExprId root
 ) noexcept;
 
-[[nodiscard]] CodeResult<std::int64_t> stack_eval(
+[[nodiscard]] CodeResult<IntegerValue> stack_eval(
     const ExprTable& table,
     ExprId root,
     EvalContext& ctx
@@ -28,17 +31,29 @@ namespace eval {
     EvalContext& ctx
 ) noexcept;
 
-[[nodiscard]]
-CodeResult<std::int64_t> eval_unary(
+template<std::integral T>
+CodeResult<T> eval_binary(
     TokenKind op,
-    std::int64_t rhs
+    T lhs,
+    T rhs
 ) noexcept;
 
-[[nodiscard]]
-CodeResult<std::int64_t> eval_binary(
+template<std::integral T>
+CodeResult<T> eval_unary(
     TokenKind op,
-    std::int64_t lhs,
-    std::int64_t rhs
+    T rhs
 ) noexcept;
 
+CodeResult<IntegerValue> eval_binary(
+    TypeId type,
+    TokenKind op,
+    IntegerValue lhs,
+    IntegerValue rhs
+) noexcept;
+
+CodeResult<IntegerValue> eval_unary(
+    TypeId type,
+    TokenKind op,
+    IntegerValue rhs
+) noexcept;
 } // namespace eval

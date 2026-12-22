@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast/id.hpp"
+#include "integer_value.hpp"
 #include "lexer/token.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +22,7 @@ struct Expr {
 
     // Integer 只读 integer_value，Unary 和 Binary 只读 children。
     union {
-        std::int64_t integer_value;
+        IntegerValue integer_value;
         Children children;
     };
     ExprId first;  // 连续后序区间的起点。无效时必须沿子节点编号遍历。
@@ -47,7 +48,7 @@ public:
             : TypeId{};
     }
 
-    [[nodiscard]] ExprId integer(std::int64_t value, TypeId type) {
+    [[nodiscard]] ExprId integer(IntegerValue value, TypeId type) {
         return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer}, type);
     }
 
@@ -72,7 +73,7 @@ public:
     }
 
     // 只能自底向上归约。祖先的扫描区间内可以留下旧整数，不能留下已不可达的运算。
-    [[nodiscard]] bool replace_with_integer(ExprId id, std::int64_t value) noexcept {
+    [[nodiscard]] bool replace_with_integer(ExprId id, IntegerValue value) noexcept {
         const Expr* node = get(id);
         if (!node) return false;
         if (node->kind != ExprKind::Integer) {

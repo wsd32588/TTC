@@ -2,6 +2,7 @@
 
 #include "eval_error.hpp"
 
+#include "integer_value.hpp"
 #include <concepts>
 #include <limits>
 #include <type_traits>
@@ -117,4 +118,9 @@ constexpr CodeResult<T> neg(T val) noexcept {
     return CodeResult<T>::Ok(-val);
 }
 
+template<std::unsigned_integral T>
+    requires (!std::same_as<T, bool>)
+constexpr CodeResult<T> neg(T val) noexcept {
+    return CodeResult<T>::Ok(static_cast<T>(T{0} - val));
+}
 } // namespace eval

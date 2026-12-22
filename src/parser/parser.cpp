@@ -56,7 +56,7 @@ CodeResult<ExprId> Parser::primary() noexcept {
     }
     TypeId type = decimal_literal_type(value);
     advance();
-    return checked_id(unit_.expressions.integer(value, type));
+    return checked_id(unit_.expressions.integer(static_cast<std::uint64_t>(value), type));
 }
 
 CodeResult<ExprId> Parser::unary() noexcept {
@@ -242,7 +242,7 @@ CodeResult<StmtId> Parser::return_stmt(TypeId return_type) noexcept {
 CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream& out) const {
     auto visitor = [&out](const Expr& node) {
         if (node.kind == ExprKind::Integer) {
-            out << node.integer_value << ' ';
+            out << static_cast<std::int64_t>(node.integer_value) << ' ';
         } else {
             out << token_spelling(node.op) << ' ';
         }
@@ -250,7 +250,9 @@ CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream&
 
     auto visit = [&out](const Expr& node, VisitEvent event) {
         if (node.kind == ExprKind::Integer) {
-            if (event == VisitEvent::Enter) out << node.integer_value;
+            if (event == VisitEvent::Enter) {
+                out << static_cast<std::int64_t>(node.integer_value);
+            }
             return;
         }
         switch (event) {

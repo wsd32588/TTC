@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "integer_value.hpp"
 #include "id.hpp"
 
 enum class OperandKind : std::int8_t {
@@ -21,7 +22,7 @@ struct Operand {
     OperandKind kind;
 };
 
-[[nodiscard]] constexpr Operand immediate(std::int64_t value) noexcept {
+[[nodiscard]] constexpr Operand immediate(IntegerValue value) noexcept {
     return {.imm = value, .kind = OperandKind::Immediate};
 }
 

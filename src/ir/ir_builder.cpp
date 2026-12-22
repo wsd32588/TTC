@@ -34,19 +34,20 @@ IROpcode IRBuilder::lower_binary_op(TokenKind op) {
 
 CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
     values.clear();
-    auto visitor = [this, &target](const Expr& node) -> CodeResult<void> {
+    auto visitor = [this, &target](ExprId node_id, const Expr& node) -> CodeResult<void> {
         if (node.kind == ExprKind::Integer) {
             values.push_back(immediate(node.integer_value));
             return CodeResult<void>::Ok();
         }
 
         InstId inst_id;
+        const TypeId type = unit_.expressions.type_of(node_id);
         if (node.kind == ExprKind::Unary) {
             if (values.empty()) return std::make_error_code(std::errc::invalid_argument);
             // 目前只有整数，一元 + 沿用栈顶的立即数或结果引用。
             if (node.op == TokenKind::Plus) return CodeResult<void>::Ok();
             if (fold_mode_ && values.back().kind == OperandKind::Immediate) {
-                const auto value = eval::eval_unary(node.op, values.back().imm);
+                const auto value = eval::eval_unary(type, node.op, values.back().imm);
                 if (value) {
                     values.back() = immediate(value.value());
                     return CodeResult<void>::Ok();
@@ -72,9 +73,7 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
             if (fold_mode_ &&
                 lhs.kind == OperandKind::Immediate &&
                 rhs.kind == OperandKind::Immediate) {
-                const auto value = eval::eval_binary(
-                    node.op, lhs.imm, rhs.imm
-                );
+                const auto value = eval::eval_binary(type, node.op, lhs.imm, rhs.imm);
 
                 if (value) {
                     values.back() = immediate(value.value());

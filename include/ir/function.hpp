@@ -19,7 +19,9 @@ class IRFunction {
 public:
     // 对有效输入，Invalid 表示分配不到常量编号。缺省操作数由 append 单独处理。
     [[nodiscard]] PackedOperand pack_operand(const Operand& operand) {
-        if (operand.kind == OperandKind::Immediate && !std::in_range<std::int32_t>(operand.imm)) {
+        if (operand.kind == OperandKind::Immediate &&
+            !std::in_range<std::int32_t>(static_cast<std::int64_t>(operand.imm))
+        ) {
             const ConstId id = add_constant(operand.imm);
             if (!id.valid()) {
                 return {};
@@ -140,7 +142,7 @@ public:
     }
 
 private:
-    [[nodiscard]] ConstId add_constant(std::int64_t value) {
+    [[nodiscard]] ConstId add_constant(IntegerValue value) {
         // UINT32_MAX 是无效编号。即使关闭断言，也必须在窄化和写入前检查。
         if (consts_.size() >= ConstId::invalid) {
             return {};
@@ -151,7 +153,7 @@ private:
     }
 
     std::pmr::vector<IRInst> insts_;
-    std::pmr::vector<std::int64_t> consts_;
+    std::pmr::vector<IntegerValue> consts_;
     std::pmr::vector<TypeId> param_types_;
     std::string_view func_name;
     TypeId return_type_;

@@ -14,7 +14,7 @@ void dump_operand(
     const auto op = fn.unpack_operand(kind, data);
     switch (op.kind) {
         case OperandKind::Immediate:
-            out << op.imm;
+            out << static_cast<std::int64_t>(op.imm);
             return;
         case OperandKind::Label:
             out << 'L' << op.label.index;
