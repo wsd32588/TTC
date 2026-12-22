@@ -5,10 +5,26 @@
 #include "ir/ir_module.hpp"
 #include "ir/instruction.hpp"
 #include "eval/evaluator.hpp"
+#include "sema/type_view.hpp"
 
 #include <system_error>
 #include <utility>
 #include <vector>
+
+namespace {
+CodeResult<IRIntType> lower_integer_type(TypeId id) {
+    const auto type = types::reflect(id);
+    if (!type.is_integer()) return make_error_code(EvalError::InvalidExpression);
+    switch (type.size() * platform::bits_per_byte) {
+    case 32:
+        return CodeResult<IRIntType>::Ok(type.is_signed() ? IRIntType::I32 : IRIntType::U32);
+    case 64:
+        return CodeResult<IRIntType>::Ok(type.is_signed() ? IRIntType::I64 : IRIntType::U64);
+    default:
+        return make_error_code(EvalError::InvalidExpression);
+    }
+}
+} // namespace
 
 IROpcode IRBuilder::lower_unary_op(TokenKind op) {
     switch (op) {
@@ -63,7 +79,8 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                 }
             }
 
-            inst_id = target.append(lower_unary_op(node.op), values.back());
+            inst_id = target.append(lower_unary_op(node.op), values.back(), {},
+                                    TRY(lower_integer_type(type)));
         } else if (node.kind == ExprKind::Binary) {
             if (values.size() < 2) return std::make_error_code(std::errc::invalid_argument);
             const Operand rhs = values.back();
@@ -90,7 +107,8 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                 }
             }
 
-            inst_id = target.append(lower_binary_op(node.op), lhs, rhs);
+            inst_id = target.append(lower_binary_op(node.op), lhs, rhs,
+                                    TRY(lower_integer_type(type)));
         } else {
             return std::make_error_code(std::errc::invalid_argument);
         }

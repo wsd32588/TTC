@@ -68,7 +68,8 @@ public:
     }
 
     // 失败返回无效 InstId，指令表和常量池都保留追加前的内容。
-    [[nodiscard]] InstId append(IROpcode op, Operand lhs = {}, Operand rhs = {}) {
+    [[nodiscard]] InstId append(IROpcode op, Operand lhs = {}, Operand rhs = {},
+                                IRIntType int_type = IRIntType::I64) {
         const IROpcodeInfo* info = ir_opcode_info(op);
         if (!info || insts_.size() >= InstId::invalid) {
             return {};
@@ -106,7 +107,7 @@ public:
             .op = op,
             .lhs_kind = l_res.kind,
             .rhs_kind = r_res.kind,
-            .flags = 0,
+            .int_type = int_type,
             .lhs = l_res.data,
             .rhs = r_res.data,
         });

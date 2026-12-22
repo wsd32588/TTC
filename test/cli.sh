@@ -32,13 +32,17 @@ check_program() {
     check_binary "$name" "$expected" "$functions"
 }
 
-check_expression() {
-    local name=$1 expected=$2 source="int main(void) { return $3; }"
+check_both_modes() {
+    local name=$1 expected=$2 source=$3
     check_program "$name" "$expected" "$source"
     if [[ -n $emit_expr ]]; then
         "$emit_expr" "$source" > "$work/$name-ops.s"
         check_binary "$name-ops" "$expected"
     fi
+}
+
+check_expression() {
+    check_both_modes "$1" "$2" "int main(void) { return $3; }"
 }
 
 check_error() {
@@ -59,6 +63,17 @@ check_expression main 14 '2 + 3 * 4'
 check_expression zero 0 '3 - 3'
 check_expression signed 30 '(8 - (3 - 2)) * 5 + 2 * (-7 / 3) + (-7 % 3)'
 check_expression unary 3 '!0 + !4294967296 + ~(-3) + +0'
+check_both_modes wrap 3 "$(cat "$samples/benchmark_wrap.c")"
+check_expression wrap_add 1 '!(4294967295u + 1u)'
+check_expression wrap_sub 1 '(0u - 1u) / 2147483648u'
+check_expression unsigned_neg 1 '(-1u) / 4294967295LL'
+check_expression unsigned_not 1 '(~0u) / 4294967295LL'
+check_expression mixed_div 1 '(-1 / 2u) % 3u'
+check_expression wide_unsigned 1 '18446744073709551615ULL % 7ULL'
+check_expression wide_div 2 '18446744073709551615ULL / 9223372036854775807ULL'
+check_expression signed_widen 1 '(1 - 4) / 2LL + 2'
+check_expression signed_rem 2 '(-7 % 3) / 2LL + 2'
+check_expression wide_mul 5 '(305419896LL * 64LL) % 7LL'
 grep -Eq '^[[:space:]]*mov rax, 14$' "$work/main.s"
 grep -Eq '^[[:space:]]*mov rax, 0$' "$work/zero.s"
 if [[ -n $emit_expr ]]; then

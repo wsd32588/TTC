@@ -78,6 +78,25 @@ bool check_function(std::string_view source, TypeId return_type, std::string_vie
     return false;
 }
 
+bool check_integer_types() {
+    FileTable files;
+    files.add("types.c", "((1 - 3) / 2u + 4LL) * 5ULL");
+    TranslationUnit unit;
+    Parser parser(files, unit);
+    if (!parser.open_main_file("types.c")) return false;
+    const auto root = parser.expr();
+    if (!root || parser.current_token().kind != TokenKind::End) return false;
+
+    IRFunction fn;
+    IRBuilder builder(unit);
+    if (!builder.lower_expr(root.value(), fn)) return false;
+    // 同一棵树内逐级转换，每条指令都要保留自己的类型。
+    const auto insts = fn.instructions();
+    return insts.size() == 4 && insts[0].int_type == IRIntType::I32 &&
+           insts[1].int_type == IRIntType::U32 && insts[2].int_type == IRIntType::I64 &&
+           insts[3].int_type == IRIntType::U64;
+}
+
 bool check_failures() {
     TranslationUnit unit;
     IRFunction fn;
@@ -128,6 +147,10 @@ int main() {
     if (!check_function("int main(void) {}", ast::int_type, "ret 0\n")) ++failures;
     if (!check_function("int main(void) { { return 7; } return 5; }",
                         ast::int_type, "ret 7\n")) ++failures;
+    if (!check_integer_types()) {
+        std::cerr << "Wrong IR integer types after arithmetic conversions\n";
+        ++failures;
+    }
     if (!check_failures()) {
         std::cerr << "Expected lowering to stop on invalid nodes or failed append\n";
         ++failures;

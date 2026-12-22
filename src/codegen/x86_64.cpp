@@ -229,7 +229,8 @@ CodeResult<void> x86_64::load_operand(
 ) {
     switch (operand.kind) {
         case OperandKind::Immediate:
-            emit(MInst::Mov(dst, operand.imm));
+            // Mov 以有符号十进制打印立即数，保留完整的 64 位位模式。
+            emit(MInst::Mov(dst, static_cast<std::int64_t>(operand.imm)));
             return CodeResult<void>::Ok();
 
         case OperandKind::Result:
@@ -265,90 +266,70 @@ CodeResult<void> x86_64::emit_inst(
 ) {
     const IRInst& inst = fn.instructions()[id.index];
 
-    switch (inst.op) {
-        case IROpcode::Add:
-        case IROpcode::Sub:
-        case IROpcode::Mul:
-        case IROpcode::Div:
-        case IROpcode::Rem: {
-            const Operand lhs = fn.unpack_operand(
-                inst.lhs_kind, inst.lhs
-            );
-            const Operand rhs = fn.unpack_operand(
-                inst.rhs_kind, inst.rhs
-            );
-            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
-            TRY_VOID(load_operand(rhs, Reg::Rcx, frame));
-            switch (inst.op) {
-            case IROpcode::Sub: {
-                    emit(MInst::Sub(Reg::Rax, Reg::Rcx));
-                    break;
-                }
-                case IROpcode::Add: {
-                    emit(MInst::Add(Reg::Rax, Reg::Rcx));
-                    break;
-                }
-                case IROpcode::Mul: {
-                    emit(MInst::Imul(Reg::Rax, Reg::Rcx));
-                    break;
-                }
-                case IROpcode::Div:
-                case IROpcode::Rem: {
-                    emit(MInst::Cqo());
-                    emit(MInst::Idiv(Reg::Rcx));
-                    if (inst.op == IROpcode::Rem) {
-                        emit(MInst::Mov(Reg::Rax, Reg::Rdx));
-                    }
-                    break;
-                }
-            }
-            store_result(id, Reg::Rax, frame);
-            return CodeResult<void>::Ok();
-        }
-        case IROpcode::Ret: {
-            const Operand lhs = fn.unpack_operand(
-                inst.lhs_kind, inst.lhs
-            );
-            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
-            emit_epilogue();
-            return CodeResult<void>::Ok();
-        }
-        case IROpcode::RetNoValue: {
-            emit_epilogue();
-            return CodeResult<void>::Ok();
-        }
-        case IROpcode::Neg:
-        case IROpcode::BitNot:
-        case IROpcode::LogicNot: {
-            const Operand lhs = fn.unpack_operand(
-                inst.lhs_kind, inst.lhs
-            );
-            TRY_VOID(load_operand(lhs, Reg::Rax, frame));
-            switch (inst.op) {
-                case IROpcode::Neg: {
-                    emit(MInst::Neg(Reg::Rax));
-                    break;
-                }
-                case IROpcode::BitNot: {
-                    emit(MInst::Not(Reg::Rax));
-                    break;
-                }
-                case IROpcode::LogicNot: {
-                    // 假设操作数在 Rax / Eax，结果需要返回 32 位 int (0 或 1)
-                    emit(MInst::Test(Reg::Rax, Reg::Rax)); // 检查 RAX 是否为 0，设置 ZF 标志位
-                    emit(MInst::Sete(Reg::Al));            // 如果等于 0 (ZF=1)，将 AL 置为 1，否则置为 0
-                    emit(MInst::Movzx(Reg::Eax, Reg::Al)); // 将 AL 零扩展到 EAX（顺便自动清零整个 64 位 RAX 的高位
-                }
-            }
-            store_result(id, Reg::Rax, frame);
-                return CodeResult<void>::Ok();
-        }
-      
-        default:
-            return std::make_error_code(
-                std::errc::invalid_argument
-            );
+    if (inst.op == IROpcode::RetNoValue) {
+        emit_epilogue();
+        return CodeResult<void>::Ok();
     }
+
+    // 操作数在栈上统一保存为 64 位。运算时才选取对应宽度的子寄存器。
+    TRY_VOID(load_operand(fn.unpack_operand(inst.lhs_kind, inst.lhs), Reg::Rax, frame));
+    if (inst.op == IROpcode::Ret) {
+        emit_epilogue();
+        return CodeResult<void>::Ok();
+    }
+    if (inst.rhs_kind != OperandKind::Invalid) {
+        TRY_VOID(load_operand(fn.unpack_operand(inst.rhs_kind, inst.rhs), Reg::Rcx, frame));
+    }
+
+    const bool narrow = inst.int_type == IRIntType::I32 || inst.int_type == IRIntType::U32;
+    const Reg acc = narrow ? Reg::Eax : Reg::Rax;
+    const Reg rhs = narrow ? Reg::Ecx : Reg::Rcx;
+    switch (inst.op) {
+    case IROpcode::Add:
+        emit(MInst::Add(acc, rhs));
+        break;
+    case IROpcode::Sub:
+        emit(MInst::Sub(acc, rhs));
+        break;
+    case IROpcode::Mul:
+        emit(MInst::Imul(acc, rhs));
+        break;
+    case IROpcode::Div:
+    case IROpcode::Rem:
+        // 被除数是 EDX:EAX 或 RDX:RAX。无符号除法需要高半部分为零。
+        if (inst.int_type == IRIntType::U32 || inst.int_type == IRIntType::U64) {
+            emit(MInst::Xor(Reg::Edx, Reg::Edx));
+            emit(MInst::Div(rhs));
+        } else {
+            emit(narrow ? MInst::Cdq() : MInst::Cqo());
+            emit(MInst::Idiv(rhs));
+        }
+        if (inst.op == IROpcode::Rem) {
+            emit(MInst::Mov(acc, narrow ? Reg::Edx : Reg::Rdx));
+        }
+        break;
+    case IROpcode::Neg:
+        emit(MInst::Neg(acc));
+        break;
+    case IROpcode::BitNot:
+        emit(MInst::Not(acc));
+        break;
+    case IROpcode::LogicNot:
+        // ! 的结果是 int，但输入可能是 64 位，例如 !4294967296。
+        emit(MInst::Test(Reg::Rax, Reg::Rax));
+        emit(MInst::Sete(Reg::Al));
+        emit(MInst::Movzx(Reg::Eax, Reg::Al));
+        break;
+    default:
+        return std::make_error_code(std::errc::invalid_argument);
+    }
+
+    // 写 EAX 已自动清零高 32 位。有符号负数还要恢复符号，供后续宽运算使用。
+    if (inst.int_type == IRIntType::I32 && inst.op != IROpcode::LogicNot) {
+        emit(MInst::Cdqe());
+    }
+    store_result(id, Reg::Rax, frame);
+    return CodeResult<void>::Ok();
 }
 
 void x86_64::emit_prologue(std::size_t frame_size) {
