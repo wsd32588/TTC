@@ -13,15 +13,19 @@ CodeResult<IntegerValue> dispatch_integer(
 ) noexcept {
     const auto view = types::reflect(type);
 
-    if (!view.is_integer() || !view.is_signed()) {
+    if (!view.is_integer()) {
         return make_error_code(EvalError::InvalidExpression);
     }
 
     switch (view.size() * platform::bits_per_byte) {
     case 32:
-        return fn.template operator()<std::int32_t>();
+        return view.is_signed() 
+        ? fn.template operator()<std::int32_t>()
+        : fn.template operator()<std::uint32_t>();
     case 64:
-        return fn.template operator()<std::int64_t>();
+        return view.is_signed() 
+        ? fn.template operator()<std::int64_t>()
+        : fn.template operator()<std::uint64_t>();
     default:
         return make_error_code(EvalError::InvalidExpression);
     }
@@ -48,10 +52,25 @@ CodeResult<T> eval_binary(
     T rhs
 ) noexcept {
     switch (op) {
-    case TokenKind::Plus:   return add(lhs, rhs);
-    case TokenKind::Minus:  return sub(lhs, rhs);
-    case TokenKind::Star:   return mul(lhs, rhs);
-    case TokenKind::Slash:  return eval::div(lhs, rhs);
+    case TokenKind::Plus:
+        if constexpr (std::is_unsigned_v<T>){
+            return CodeResult<T>::Ok(static_cast<T>(lhs + rhs));
+        } else {
+            return add(lhs, rhs);
+        }
+    case TokenKind::Minus:
+        if constexpr (std::is_unsigned_v<T>){
+            return CodeResult<T>::Ok(static_cast<T>(lhs - rhs));
+        } else {
+            return sub(lhs, rhs);
+        }
+    case TokenKind::Star:
+        if constexpr (std::is_unsigned_v<T>){
+            return CodeResult<T>::Ok(static_cast<T>(lhs * rhs));
+        } else {
+            return mul(lhs, rhs);
+        }
+    case TokenKind::Slash:  return div(lhs, rhs);
     case TokenKind::Modulo: return mod(lhs, rhs);
     default: return make_error_code(EvalError::InvalidOperator);
     }
