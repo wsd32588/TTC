@@ -17,26 +17,29 @@ constexpr bool is_alnum(char c) noexcept {
 }
 }
 
-void Lexer::skip_whitespace_and_comments() noexcept {
+std::optional<Token> Lexer::skip_whitespace_and_comments() noexcept {
     while (!is_at_end()) {
-        char c = peek();
-        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+        const char c = peek();
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\v' || c == '\f') {
             advance();
-        } else if (c == '/' && peek() == '*') {
-            advance();
-            advance();
-            while (!is_at_end()) {
-                if (c == '*' && peek_next() == '/') {
-                    advance();
-                    advance();
-                    break;
-                }
+        } else if (c == '/' && peek_next() == '/') {
+            while (!is_at_end() && peek() != '\n' && peek() != '\r') {
                 advance();
             }
+        } else if (c == '/' && peek_next() == '*') {
+            // 从开头的 /* 之后找结束符，避免把 /*/ 误认作完整注释。
+            const auto end = source_.find("*/", pos_ + 2);
+            if (end == std::string_view::npos) {
+                const auto start = pos_;
+                pos_ = source_.size();
+                return Token{TokenKind::Invalid, start, pos_ - start};
+            }
+            pos_ = end + 2;
         } else {
             break;
         }
     }
+    return std::nullopt;
 }
 
 Token Lexer::scan_identifier_or_keyword() noexcept {
@@ -117,7 +120,7 @@ Token Lexer::next_token() noexcept {
 }
 
 Token Lexer::scan_token() noexcept {
-    skip_whitespace_and_comments();
+    if (auto error = skip_whitespace_and_comments()) return *error;
     Token res{
         TokenKind::Invalid,
         pos_,

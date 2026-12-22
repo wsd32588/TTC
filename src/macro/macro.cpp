@@ -51,7 +51,9 @@ bool Preprocessor::make_macro(const PPToken& name) {
     }
     while (true) {
         const PPToken next = peek_next_pp_token();
-        if (next.kind == TokenKind::End || next.line != name.line) {
+        // 无效 Token 留给外层报告，不能藏在未被调用的宏里。
+        if (next.kind == TokenKind::End || next.kind == TokenKind::Invalid ||
+            next.line != name.line) {
             break;
         }
 

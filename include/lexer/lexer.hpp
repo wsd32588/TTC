@@ -24,7 +24,7 @@ private:
         return (pos_ + 1 >= source_.size()) ? '\0' : source_[pos_ + 1];
     }
 
-    void skip_whitespace_and_comments() noexcept;
+    [[nodiscard]] std::optional<Token> skip_whitespace_and_comments() noexcept;
     Token scan_token() noexcept;
     Token scan_identifier_or_keyword() noexcept;
     Token scan_number() noexcept;

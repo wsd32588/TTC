@@ -85,6 +85,20 @@ check_program void_returns 14 'void f(void) { { return; } 1 / 0; } void g(int x)
 check_program macro 3 '#define N(x) ((x) + 2)
 #define ADD(a, b) ((a) + (b))
 int main() { ADD(1, 3); return N(1); }'
+check_program comments 7 '// header
+/* line two
+   line three */ int/**/main(void) {
+    return 12 /**// 4 + __LINE__; // division
+}'
+check_program macro_comment 3 '/* header */ #define N 6 /* value */ // trailing
+int main(void) { return N / 2; }'
+printf '%s\r\n%s' '"// /* literal */" /**/ 1/**/2' '// at EOF' > "$work/comments-pp.c"
+"$ttc" -E "$work/comments-pp.c" > "$work/comments.i"
+printf '%s\n' '"// /* literal */" 1 2' | diff -u - "$work/comments.i"
+printf '%s\n' 'int main(void) {}' '/*/' > "$work/unterminated.c"
+check_error ':2: error: invalid token' -S "$work/unterminated.c"
+printf '%s\n' '#define UNUSED 1 /* unfinished' > "$work/unterminated.c"
+check_error ':1: error: invalid token' -E "$work/unterminated.c"
 
 "$ttc" "$work/main.c" > "$work/tokens"
 grep -Fq ':1:1: KwInt "int"' "$work/tokens"
