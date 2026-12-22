@@ -48,13 +48,21 @@ CodeResult<ExprId> Parser::primary() noexcept {
         return make_error_code(ParserError::ExpectedExpression);
     }
     const auto text = current_token_.text;
-    std::int64_t value = 0;
+    IntegerValue value = 0;
     const auto end = text.data() + text.size();
     const auto [ptr, ec] = std::from_chars(text.data(), end, value, 10);
-    if (ec != std::errc{} || ptr != end) {
+    
+    std::string_view suffix(ptr, end);
+    if (ec != std::errc{}) {
         return make_error_code(ParserError::ExpectedExpression);
     }
-    TypeId type = decimal_literal_type(value);
+
+    const TypeId type = decimal_literal_type(value, suffix);
+
+    if (!type.valid()) {
+        return make_error_code(ParserError::ExpectedExpression);
+    }
+
     advance();
     return checked_id(unit_.expressions.integer(static_cast<std::uint64_t>(value), type));
 }

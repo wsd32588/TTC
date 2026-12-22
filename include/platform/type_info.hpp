@@ -1,6 +1,7 @@
 #pragma once
 #include "ast/id.hpp"
 #include "platform/target.hpp"
+#include "ascii.hpp"
 #include <bit>
 #include <cstddef>
 #include <iterator>
@@ -36,6 +37,7 @@ constexpr const TypeInfo* type_info(TypeId id) noexcept {
     return &kTypeInfo[id.index];
 }
 
+// 计算有符号整数位宽
 template <std::signed_integral T>
 constexpr std::size_t signed_magnitude_bits(T value) noexcept {
     using U = std::make_unsigned_t<T>;
@@ -46,6 +48,7 @@ constexpr std::size_t signed_magnitude_bits(T value) noexcept {
     return static_cast<std::size_t>(std::bit_width(u));
 }
 
+// 从列表中找出最适配大小
 template<TypeId... Ids>
 constexpr TypeId first_fitting_integer(
     std::uint64_t value
@@ -95,21 +98,51 @@ constexpr TypeId first_fitting_integer(
 }
 
 constexpr TypeId decimal_literal_type(
-    std::uint64_t value
+    std::uint64_t value,
+    std::string_view suffix = {}
 ) noexcept {
-    return first_fitting_integer<
-        ast::int_type,
-        ast::long_type,
-        ast::long_long_type
-    >(value);
-}
+    if (suffix.find("lL") != std::string_view::npos ||
+        suffix.find("Ll") != std::string_view::npos) {
+        return {};
+    }
+    if (suffix.empty()) {
+        return first_fitting_integer<
+            ast::int_type,
+            ast::long_type,
+            ast::long_long_type
+        >(value);
+    }
+    if (ascii::iequals(suffix, "u")){
+        return first_fitting_integer<
+            ast::unsigned_int_type,
+            ast::unsigned_long_type,
+            ast::unsigned_long_long_type
+        >(value);
+    }
+    if (ascii::iequals(suffix, "l")){
+        return first_fitting_integer<
+            ast::long_type,
+            ast::long_long_type
+        >(value);
+    }
+    if (ascii::iequals(suffix, "ul") ||
+        ascii::iequals(suffix, "lu")){
+        return first_fitting_integer<
+            ast::unsigned_long_type,
+            ast::unsigned_long_long_type
+        >(value);
+    }
+    if (ascii::iequals(suffix, "ll")){
+        return first_fitting_integer<
+            ast::long_long_type
+        >(value);
+    }
+    if (ascii::iequals(suffix, "ull") ||
+        ascii::iequals(suffix, "llu")) {
+        return first_fitting_integer<
+            ast::unsigned_long_long_type
+        >(value);
+    }
 
-constexpr TypeId decimal_literal_type(
-    std::int64_t value
-) noexcept {
-    return first_fitting_integer<
-        ast::int_type,
-        ast::long_type,
-        ast::long_long_type
-    >(value);
+    return {};
 }

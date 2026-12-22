@@ -65,6 +65,12 @@ Token Lexer::scan_number() noexcept {
         }
     }
 
+    if (!is_float) {
+        while (!is_at_end() && is_alnum(peek())) {
+            advance();
+        }
+    }
+
     std::size_t len = pos_ - start;
     TokenKind kind = is_float ? TokenKind::Float : TokenKind::Integer;
     return Token{kind, start, len};
