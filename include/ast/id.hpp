@@ -17,12 +17,14 @@ struct ExprTag;
 struct StmtTag;
 struct FunctionDeclTag;
 struct TypeTag;
+struct VarDeclTag;
 } // namespace ast
 
 using ExprId = ast::Id<ast::ExprTag>;
 using StmtId = ast::Id<ast::StmtTag>;
 using FuncDeclId = ast::Id<ast::FunctionDeclTag>;
 using TypeId = ast::Id<ast::TypeTag>;
+using VarDeclId = ast::Id<ast::VarDeclTag>;
 
 namespace ast {
 // 内置类型占用从 0 开始的一段 TypeId。函数签名仍统一保存 TypeId。
