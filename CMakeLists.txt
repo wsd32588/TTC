@@ -75,6 +75,18 @@ target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_ir ttc_codeg
 
 include(CTest)
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(test_result test/result.cpp)
+    target_include_directories(test_result PRIVATE include)
+    target_link_libraries(test_result PRIVATE project_warnings)
+    # 这份独立测试以 assert 执行检查。诊断测试则保留各构建模式的 NDEBUG。
+    target_compile_options(test_result PRIVATE -UNDEBUG)
+    add_test(NAME result.core COMMAND test_result)
+
+    add_executable(test_diagnostic test/diagnostic.cpp)
+    target_include_directories(test_diagnostic PRIVATE include)
+    target_link_libraries(test_diagnostic PRIVATE project_warnings)
+    add_test(NAME result.diagnostic COMMAND test_diagnostic)
+
     add_executable(test_arithmetic test/arithmetic.cpp)
     target_include_directories(test_arithmetic PRIVATE include)
     target_link_libraries(test_arithmetic PRIVATE project_warnings)

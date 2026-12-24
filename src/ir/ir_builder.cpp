@@ -1,4 +1,5 @@
 #include "ir/ir_builder.hpp"
+#include "unsupported.hpp"
 
 #include "ast/order.hpp"
 #include "ir/function.hpp"
@@ -79,8 +80,9 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                 }
             }
 
-            inst_id = target.append(lower_unary_op(node.op), values.back(), {},
-                                    TRY(lower_integer_type(type)));
+            const auto op = lower_unary_op(node.op);
+            if (op == IROpcode::InValid) return unsupported(node.op);
+            inst_id = target.append(op, values.back(), {}, TRY(lower_integer_type(type)));
         } else if (node.kind == ExprKind::Binary) {
             if (values.size() < 2) return std::make_error_code(std::errc::invalid_argument);
             const Operand rhs = values.back();
@@ -107,8 +109,9 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                 }
             }
 
-            inst_id = target.append(lower_binary_op(node.op), lhs, rhs,
-                                    TRY(lower_integer_type(type)));
+            const auto op = lower_binary_op(node.op);
+            if (op == IROpcode::InValid) return unsupported(node.op);
+            inst_id = target.append(op, lhs, rhs, TRY(lower_integer_type(type)));
         } else {
             return std::make_error_code(std::errc::invalid_argument);
         }

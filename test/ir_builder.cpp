@@ -124,8 +124,12 @@ bool check_failures() {
     if (unary_error || unary_error.error() != EvalError::InvalidOperator ||
         binary_error || binary_error.error() != EvalError::InvalidOperator) return false;
 
-    return !builder.lower_expr(root, fn) &&
-           !builder.lower_expr(bad_binary, fn) &&
+    const auto unary = builder.lower_expr(root, fn);
+    const auto binary = builder.lower_expr(bad_binary, fn);
+    return !unary && unary.error() == std::errc::not_supported &&
+           unary.error().message() == "Star ('*') is not supported" &&
+           !binary && binary.error() == std::errc::not_supported &&
+           binary.error().message() == "Bang ('!') is not supported" &&
            fn.instructions().empty();
 }
 } // namespace

@@ -13,6 +13,15 @@ enum class IROpcode : std::int8_t {
 #undef IROPCODE
 };
 
+constexpr std::string_view enum_name(IROpcode op) noexcept {
+    switch (op) {
+#define IROPCODE(name, ...) case IROpcode::name: return #name;
+#include "def/ir_instruction.def"
+#undef IROPCODE
+    }
+    return "Unknown";
+}
+
 // 同一种操作码的所有指令共享一条记录。
 struct IROpcodeInfo {
     std::string_view spelling;

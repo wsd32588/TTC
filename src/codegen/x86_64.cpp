@@ -1,4 +1,5 @@
 #include "codegen/x86_64.hpp"
+#include "unsupported.hpp"
 
 #include "ast/order.hpp"
 #include "eval/evaluator.hpp"
@@ -321,6 +322,7 @@ CodeResult<void> x86_64::emit_inst(
         emit(MInst::Movzx(Reg::Eax, Reg::Al));
         break;
     default:
+        if (ir_opcode_info(inst.op)) return unsupported(inst.op);
         return std::make_error_code(std::errc::invalid_argument);
     }
 

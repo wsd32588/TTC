@@ -1,6 +1,7 @@
 #include "actions.hpp"
 
 #include "codegen/x86_64.hpp"
+#include "diagnostic.hpp"
 #include "parser/parser.hpp"
 #include "units/translation.hpp"
 #include "ir/ir_builder.hpp"
@@ -11,6 +12,14 @@
 
 namespace cli {
 namespace {
+// C 源码位置由调用方输出，TTC 自身的位置单独放在下一行。
+void finish_diagnostic(std::ostream& out, [[maybe_unused]] const CodeError& error) {
+#ifndef NDEBUG
+    error.write_origin(out);
+#endif
+    out << '\n';
+}
+
 bool parse_translation_unit(
     FileTable& files, std::string_view path, TranslationUnit& unit, std::ostream& diagnostics
 ) {
@@ -30,7 +39,7 @@ bool parse_translation_unit(
             } else {
                 diagnostics << fn.error().message();
             }
-            diagnostics << '\n';
+            finish_diagnostic(diagnostics, fn.error());
             return false;
         }
     }
@@ -53,14 +62,15 @@ bool write_assembly(
     const auto module = builder.lower_module();
 
     if (!module) {
-        diagnostics << path << ": error: "
-                    << module.error().message() << '\n';
+        diagnostics << path << ": error: " << module.error().message();
+        finish_diagnostic(diagnostics, module.error());
         return false;
     }
 
     const auto result = backend.generate(module.value());
     if (!result) {
-        diagnostics << path << ": error: " << result.error().message() << '\n';
+        diagnostics << path << ": error: " << result.error().message();
+        finish_diagnostic(diagnostics, result.error());
         return false;
     }
     output << assembly.view();

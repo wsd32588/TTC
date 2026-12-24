@@ -1,5 +1,7 @@
 #pragma once
 
+#include "diagnostic.hpp"
+
 #include <concepts>
 #include <functional>
 #include <system_error>
@@ -23,6 +25,12 @@ public:
     // 允许 return error 在不同的成功类型之间传递同一种错误。
     constexpr Result(ErrorTag error) noexcept(std::is_nothrow_move_constructible_v<ErrorTag>)
         : data_(std::in_place_index<1>, std::move(error)) {}
+
+    // return make_error_code(...) 只能隐式转换一次。直接在调用处记录位置。
+    Result(std::error_code code,
+           std::source_location loc = std::source_location::current()) noexcept
+        requires std::same_as<ErrorTag, Diagnostic>
+        : Result(Diagnostic(code, loc)) {}
 
     static constexpr Result from_ptr(T ptr, ErrorTag err_on_null)
         noexcept(std::is_nothrow_move_constructible_v<ErrorTag>)
@@ -65,6 +73,12 @@ public:
     static constexpr Result Ok() noexcept {
         return Result(std::in_place_index<0>);
     }
+
+    Result(std::error_code code,
+           std::source_location loc = std::source_location::current()) noexcept
+        requires std::same_as<ErrorTag, Diagnostic>
+        : Result(Diagnostic(code, loc)) {}
+
     static constexpr Result Err(ErrorTag error) noexcept(std::is_nothrow_move_constructible_v<ErrorTag>) {
         return Result(std::move(error));
     }
@@ -101,7 +115,7 @@ private:
     struct std::is_error_code_enum<EnumType> : std::true_type {}
 // 各模块共用返回类型，错误的来源和含义由 error_code 的类别决定。
 template <typename T>
-using CodeResult = Result<std::error_code, T>;
+using CodeResult = Result<CodeError, T>;
 
 #define RESULT_JOIN_IMPL(a, b) a##b
 #define RESULT_JOIN(a, b) RESULT_JOIN_IMPL(a, b)

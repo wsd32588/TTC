@@ -20,7 +20,7 @@ struct Token {
     std::size_t length;
 };
 
-constexpr std::string_view token_kind_name(TokenKind kind) noexcept {
+constexpr std::string_view enum_name(TokenKind kind) noexcept {
     switch (kind) {
 #define TOK(name) case TokenKind::name: return #name;
 #define KEYWORD(name, str) case TokenKind::name: return #name;
@@ -31,6 +31,10 @@ constexpr std::string_view token_kind_name(TokenKind kind) noexcept {
 #undef SIGNAL
     }
     return "Unknown";
+}
+
+constexpr std::string_view token_kind_name(TokenKind kind) noexcept {
+    return enum_name(kind);
 }
 
 constexpr std::string_view token_spelling(TokenKind kind) noexcept {
