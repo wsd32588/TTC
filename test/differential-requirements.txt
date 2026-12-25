@@ -1,0 +1,6 @@
+# Dependencies for test/differential.py and test/differential_selftest.py.
+# Tested with Python 3.14 and hypothesis 6.179.0.
+# Install into a throwaway virtual environment, e.g.:
+#   python3 -m venv build/differential-venv
+#   build/differential-venv/bin/pip install -r test/differential-requirements.txt
+hypothesis>=6.179,<7
