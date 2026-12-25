@@ -8,6 +8,9 @@ Runs:
   failure detection, Hypothesis shrinking, artifact retention, replay, and
   promotion into a temporary regression directory.
 * A simulated compile failure to verify that stage is distinguished.
+* A simulated TTC that fails only for multi-function translation units, to
+  verify complete-batch preservation, function-set delta debugging,
+  re-execution confirmation, fallback, and multi-function replay with drivers.
 * A fixed-seed reproducibility check against the real TTC build.
 """
 
@@ -409,17 +412,20 @@ def _wrong_result_emit(real_test_emit_expr: Path, marker: str = "*") -> str:
     """
     lines = [
         "#!/usr/bin/env python3",
+        "import re",
         "import subprocess",
         "import sys",
         "",
         f"REAL = {str(real_test_emit_expr)!r}",
         'source = sys.argv[1] if len(sys.argv) > 1 else ""',
+        "match = re.search(r'\\bint\\s+(target(?:_\\d+)?)\\s*\\(', source)",
+        "name = match.group(1) if match else 'target'",
         f"if {marker!r} in source:",
         "    sys.stdout.write(",
         "        '.intel_syntax noprefix\\n'",
         "        '.text\\n'",
-        "        '.globl target\\n'",
-        "        'target:\\n'",
+        "        f'.globl {name}\\n'",
+        "        f'{name}:\\n'",
         "        '    mov rax, 12345\\n'",
         "        '    ret\\n'",
         "        '.section .note.GNU-stack,\"\",@progbits\\n'",
@@ -428,6 +434,69 @@ def _wrong_result_emit(real_test_emit_expr: Path, marker: str = "*") -> str:
         "    raise SystemExit(subprocess.call([REAL, *sys.argv[1:]]))",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _multi_function_failing_ttc(real_ttc: Path, min_functions: int = 2) -> str:
+    """Fake TTC compiler that fails only for translation units with N+ functions."""
+    lines = [
+        "#!/usr/bin/env python3",
+        "import re",
+        "import subprocess",
+        "import sys",
+        "from pathlib import Path",
+        "",
+        f"REAL = {str(real_ttc)!r}",
+        f"MIN_FUNCTIONS = {min_functions}",
+        "args = sys.argv[1:]",
+        "source = None",
+        "for arg in args:",
+        "    if arg.startswith('-'):",
+        "        continue",
+        "    path = Path(arg)",
+        "    if path.is_file():",
+        "        source = path",
+        "        break",
+        "if source is None:",
+        "    raise SystemExit(subprocess.call([REAL, *args]))",
+        "text = source.read_text(encoding='utf-8', errors='replace')",
+        "count = len(re.findall(",
+        "    r'\\bint\\s+target(?:_\\d+)?\\s*\\([^)]*\\)\\s*\\{', text))",
+        "if count >= MIN_FUNCTIONS:",
+        "    sys.stderr.write(",
+        "        f'simulated ttc multi-function failure: {count} functions\\n')",
+        "    raise SystemExit(7)",
+        "raise SystemExit(subprocess.call([REAL, *args]))",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _source_function_names(text: str) -> list[str]:
+    return re.findall(r"\bint\s+(target(?:_\d+)?)\s*\(", text)
+
+
+def _assert_multi_function_artifacts(
+    failure: dict,
+    run_dir: Path,
+    report: dict,
+) -> None:
+    root = run_dir / failure["artifacts"]
+    for subdir, expected_count in (("original", 3), ("shrunk-1", 2)):
+        folder = root / subdir
+        for filename in ("source.c", "driver.c", "ttc.compile.stderr",
+                         "unfolded.s", "gcc.s"):
+            assert (folder / filename).is_file(), (folder, filename)
+        if report["backends"].get("clang"):
+            assert (folder / "clang.s").is_file(), folder
+        source_text = (folder / "source.c").read_text()
+        assert len(_source_function_names(source_text)) == expected_count, source_text
+        driver_text = (folder / "driver.c").read_text()
+        assert len(re.findall(r'printf\("%d\\n"', driver_text)) == expected_count
+        assert "simulated ttc multi-function failure" in (
+            folder / "ttc.compile.stderr").read_text()
+        metadata = json.loads((folder / "metadata.json").read_text())
+        assert metadata["function_count"] == expected_count
+        assert len(metadata["expected_values"]) == expected_count
+        assert metadata["category"] == "compile_failure"
 
 
 def _artifact_backends(report: dict) -> tuple[str, ...]:
@@ -575,6 +644,285 @@ def check_simulated_compile_failure(ttc: Path) -> None:
     assert (run_dir / failure["shrunk_source"]).is_file()
 
 
+def check_simulated_multi_function_failure(ttc: Path) -> None:
+    root = WORK_ROOT / "multi_function_failure"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    real_emit = _find_test_emit_expr(ttc)
+    fake_ttc = root / "fake_multi_ttc.py"
+    _write_script(fake_ttc, _multi_function_failing_ttc(ttc, min_functions=2))
+    proc = _run_cli([
+        str(fake_ttc), "--only", "expression", "--count", "6", "--seed", "42",
+        "--batch-size", "3", "--test-emit-expr", str(real_emit),
+        "--work-dir", str(root / "runs"),
+    ])
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    report_path = _report_path(proc)
+    report = json.loads(report_path.read_text())
+    assert report["status"] == "failed"
+    failure = report["failures"][0]
+    run_dir = report_path.parent
+    assert failure["category"] == "compile_failure", failure
+    assert failure["original_category"] == "compile_failure", failure
+    assert failure["message"].startswith("ttc compile failed")
+    assert failure["failure_scope"] == "batch", failure
+    assert failure["original_function_count"] == 3, failure
+    assert failure["shrunk_function_count"] == 2, failure
+    assert failure["shrink_fallback"] is False, failure
+    assert failure["original_confirmed"] is True, failure
+    assert failure["shrunk_confirmed"] is True, failure
+    delta = failure["delta_debug"]
+    assert delta and delta["calls"] > 0, delta
+    assert delta["original_functions"] == 3, delta
+    assert delta["shrunk_functions"] == 2, delta
+    assert delta["fallback"] is False, delta
+
+    original_result = failure["original_result"]
+    shrunk_result = failure["shrunk_result"]
+    assert original_result["category"] == "compile_failure"
+    assert shrunk_result["category"] == "compile_failure"
+    assert len(original_result["expected_values"]) == 3
+    assert len(shrunk_result["expected_values"]) == 2
+    assert original_result["backends"]["ttc"]["compile_status"] == "failed"
+    assert shrunk_result["backends"]["ttc"]["compile_status"] == "failed"
+    assert "3 functions" in (
+        original_result["backends"]["ttc"]["compile_message"])
+    assert "2 functions" in (
+        shrunk_result["backends"]["ttc"]["compile_message"])
+    assert original_result["backends"]["gcc"]["actual_values"] is not None
+    assert len(original_result["backends"]["gcc"]["actual_values"]) == 3
+    assert shrunk_result["backends"]["gcc"]["actual_values"] is not None
+    assert len(shrunk_result["backends"]["gcc"]["actual_values"]) == 2
+
+    original_text = (run_dir / failure["original_source"]).read_text()
+    shrunk_text = (run_dir / failure["shrunk_source"]).read_text()
+    assert _source_function_names(original_text) == [
+        "target_0", "target_1", "target_2"]
+    assert _source_function_names(shrunk_text) == ["target_0", "target_1"]
+    assert len(shrunk_text) < len(original_text)
+    _assert_multi_function_artifacts(failure, run_dir, report)
+
+    # Replay original with the sibling driver preserved in the artifact dir.
+    replay_original = _run_cli([
+        str(fake_ttc), "--replay", str(run_dir / failure["original_source"]),
+        "--test-emit-expr", str(real_emit),
+        "--work-dir", str(root / "replay_original"),
+    ])
+    assert replay_original.returncode == 1, (
+        replay_original.stdout, replay_original.stderr)
+    replay_report = json.loads(_report_path(replay_original).read_text())
+    replay_entry = replay_report["replay"][0]
+    assert replay_entry["category"] == "compile_failure", replay_entry
+    replay_artifact = _report_path(replay_original).parent / replay_entry["artifacts"]
+    replay_metadata = json.loads((replay_artifact / "metadata.json").read_text())
+    assert len(replay_metadata["functions"]) == 3
+    assert replay_metadata["driver_source"] == "sibling"
+    assert (replay_artifact / "driver.c").is_file()
+    assert len(re.findall(
+        r'printf\("%d\\n"', (replay_artifact / "driver.c").read_text())) == 3
+    assert len(replay_metadata["result"]["backends"]["gcc"]["actual_values"]) == 3
+
+    # Replay the shrunk directory (source.c + driver.c) as a batch artifact.
+    replay_directory = _run_cli([
+        str(fake_ttc), "--replay",
+        str(run_dir / failure["artifacts"] / "shrunk-1"),
+        "--test-emit-expr", str(real_emit),
+        "--work-dir", str(root / "replay_directory"),
+    ])
+    assert replay_directory.returncode == 1, (
+        replay_directory.stdout, replay_directory.stderr)
+    dir_report = json.loads(_report_path(replay_directory).read_text())
+    dir_entry = dir_report["replay"][0]
+    assert dir_entry["category"] == "compile_failure", dir_entry
+    dir_artifact = _report_path(replay_directory).parent / dir_entry["artifacts"]
+    dir_metadata = json.loads((dir_artifact / "metadata.json").read_text())
+    assert len(dir_metadata["functions"]) == 2
+    assert dir_metadata["driver_source"] == "sibling"
+
+    # Replay a standalone multi-function source without sibling driver.
+    standalone = root / "standalone_multi.c"
+    standalone.write_text(shrunk_text, encoding="utf-8")
+    replay_standalone = _run_cli([
+        str(fake_ttc), "--replay", str(standalone),
+        "--test-emit-expr", str(real_emit),
+        "--work-dir", str(root / "replay_standalone"),
+    ])
+    assert replay_standalone.returncode == 1, (
+        replay_standalone.stdout, replay_standalone.stderr)
+    standalone_report = json.loads(_report_path(replay_standalone).read_text())
+    standalone_entry = standalone_report["replay"][0]
+    assert standalone_entry["category"] == "compile_failure", standalone_entry
+    standalone_artifact = (
+        _report_path(replay_standalone).parent / standalone_entry["artifacts"])
+    standalone_metadata = json.loads(
+        (standalone_artifact / "metadata.json").read_text())
+    assert len(standalone_metadata["functions"]) == 2
+    assert standalone_metadata["driver_source"] == "generated"
+    assert len(re.findall(
+        r'printf\("%d\\n"',
+        (standalone_artifact / "driver.c").read_text())) == 2
+    assert len(
+        standalone_metadata["result"]["backends"]["gcc"]["actual_values"]) == 2
+
+
+def check_delta_debug_fallback(ttc: Path) -> None:
+    import differential  # noqa: PLC0415
+    from unittest import mock  # noqa: PLC0415
+
+    root = WORK_ROOT / "delta_debug_fallback"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    real_emit = _find_test_emit_expr(ttc)
+    fake_ttc = root / "fake_multi_ttc.py"
+    _write_script(fake_ttc, _multi_function_failing_ttc(ttc, min_functions=2))
+    config = differential._parse_args([
+        str(fake_ttc), "--only", "expression", "--count", "2", "--seed", "42",
+        "--batch-size", "2", "--test-emit-expr", str(real_emit),
+        "--work-dir", str(root / "runs"),
+    ])
+    programs = []
+    seen_sources: set[str] = set()
+    while len(programs) < 2:
+        candidate = expression_program_strategy(max_depth=1).example()
+        source = render_program(candidate)
+        if source not in seen_sources:
+            seen_sources.add(source)
+            programs.append(candidate)
+
+    run_dir = root / "run"
+    run_dir.mkdir()
+    state = differential.RunState(
+        feature="expression",
+        config=config,
+        run_dir=run_dir,
+        coverage=differential.CoverageAccumulator("expression"),
+    )
+    with mock.patch.object(
+        differential, "_delta_debug_batch", return_value=None
+    ):
+        try:
+            differential._run_one_hypothesis_batch(programs, config, state)
+        except differential.DifferentialFailure as exc:
+            failure = exc
+        else:
+            raise AssertionError("batch-only failure was not raised")
+    assert failure.category == "compile_failure", failure
+    assert len(failure.programs) == 2
+    assert failure.details["delta_debug"]["fallback"] is True
+    assert state.first_failure_programs == tuple(programs)
+    entries = differential._save_hypothesis_failure(
+        state, failure, config, ["differential_selftest"])
+    assert entries, "fallback failure entry missing"
+    entry = entries[0]
+    assert entry["category"] == "compile_failure", entry
+    assert entry["original_category"] == "compile_failure", entry
+    assert entry["failure_scope"] == "batch", entry
+    assert entry["original_function_count"] == 2, entry
+    assert entry["shrunk_function_count"] == 2, entry
+    assert entry["shrink_fallback"] is True, entry
+    assert entry["original_confirmed"] is True, entry
+    assert entry["shrunk_confirmed"] is True, entry
+    original_text = (run_dir / entry["original_source"]).read_text()
+    shrunk_text = (run_dir / entry["shrunk_source"]).read_text()
+    assert len(_source_function_names(original_text)) == 2
+    assert len(_source_function_names(shrunk_text)) == 2
+
+    # A shrunk input that no longer reproduces must also fall back to the
+    # original failing batch and keep the original category.
+    run_dir2 = root / "run_shrunk_verification"
+    run_dir2.mkdir()
+    state2 = differential.RunState(
+        feature="expression",
+        config=config,
+        run_dir=run_dir2,
+        coverage=differential.CoverageAccumulator("expression"),
+    )
+    state2.first_failure_programs = tuple(programs)
+    state2.first_failure_category = "compile_failure"
+    state2.first_failure_message = "simulated ttc multi-function failure"
+    state2.first_failure_details = {}
+    bad_shrunk = differential.CompileFailure(
+        "simulated ttc multi-function failure",
+        programs=(programs[0],),
+        details={},
+    )
+    entries2 = differential._save_hypothesis_failure(
+        state2, bad_shrunk, config, ["differential_selftest"])
+    assert entries2, "verification fallback failure entry missing"
+    entry2 = entries2[0]
+    assert entry2["category"] == "compile_failure", entry2
+    assert entry2["original_category"] == "compile_failure", entry2
+    assert entry2["original_function_count"] == 2, entry2
+    assert entry2["shrunk_function_count"] == 2, entry2
+    assert entry2["shrink_fallback"] is True, entry2
+    assert entry2["original_confirmed"] is True, entry2
+    assert entry2["shrunk_confirmed"] is True, entry2
+    shrunk2_text = (run_dir2 / entry2["shrunk_source"]).read_text()
+    assert len(_source_function_names(shrunk2_text)) == 2
+
+
+def check_delta_debug_minimal_combination(ttc: Path) -> None:
+    import differential  # noqa: PLC0415
+    from unittest import mock  # noqa: PLC0415
+
+    root = WORK_ROOT / "delta_debug_minimal_combination"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    config = differential._parse_args([
+        str(ttc), "--only", "expression", "--count", "4", "--seed", "42",
+        "--batch-size", "4", "--test-emit-expr",
+        str(_find_test_emit_expr(ttc)), "--work-dir", str(root / "runs"),
+    ])
+    programs = []
+    seen_sources: set[str] = set()
+    while len(programs) < 4:
+        candidate = expression_program_strategy(max_depth=1).example()
+        source = render_program(candidate)
+        if source not in seen_sources:
+            seen_sources.add(source)
+            programs.append(candidate)
+    required = {
+        render_program(programs[1]),
+        render_program(programs[3]),
+    }
+
+    def fake_test_batch(
+        batch: list,
+        _config: object,
+        _state: object,
+    ) -> "differential.CaseResult":
+        batch_sources = {render_program(program) for program in batch}
+        if required <= batch_sources:
+            return differential.CaseResult(
+                expected_values=None,
+                category="compile_failure",
+                message="simulated multi-function-only failure",
+            )
+        return differential.CaseResult(expected_values=None)
+
+    state = differential.RunState(
+        feature="expression",
+        config=config,
+        run_dir=root,
+        coverage=differential.CoverageAccumulator("expression"),
+    )
+    with mock.patch.object(
+        differential, "_test_batch", side_effect=fake_test_batch
+    ):
+        minimized = differential._delta_debug_batch(
+            programs, config, state, "compile_failure")
+    assert minimized is not None
+    found, result, debug_info = minimized
+    assert result.category == "compile_failure"
+    assert {render_program(program) for program in found} == required
+    assert len(found) == 2
+    assert debug_info["original_functions"] == 4
+    assert debug_info["shrunk_functions"] == 2
+    assert debug_info["reduced"] is True
+    assert debug_info["fallback"] is False
+    assert debug_info["calls"] > 0
+
+
 def check_fixed_seed_reproducibility(ttc: Path) -> None:
     root = WORK_ROOT / "reproducibility"
     shutil.rmtree(root, ignore_errors=True)
@@ -674,6 +1022,12 @@ def main() -> int:
          check_simulated_batch_failure),
         ("simulated compile failure: detect/shrink",
          check_simulated_compile_failure),
+        ("simulated multi-function-only ttc failure: preserve batch/delta-debug/replay",
+         check_simulated_multi_function_failure),
+        ("delta-debug/shrink fallback keeps original batch and category",
+         check_delta_debug_fallback),
+        ("delta-debug finds minimal failing function combination",
+         check_delta_debug_minimal_combination),
         ("fixed seed reproducibility (single and batch)",
          check_fixed_seed_reproducibility),
         ("coverage/timing report fields", check_coverage_report),

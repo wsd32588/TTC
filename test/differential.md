@@ -146,8 +146,11 @@ return v0 <op> v1;      // 外层 v0 必须恢复 A；v1 携带 D
 - 一个翻译单元包含 `batch-size` 个独立函数，符号 `target_0`... 唯一；`test_emit_expr` 接口一次只接受一个函数，因此未折叠路径仍按函数调用并把汇编片段拼接，其余三个路径按批编译一次。
 - driver 输出顺序固定，由 `benchmark.check_values` 校验每个返回值；`compile`/`link`/`run` 分阶段记录耗时。
 - 批量模式下关闭 Hypothesis 对批次列表的 shrink 阶段，避免对整批固定长度列表反复编译导致失败缩减过慢。
-- 批次失败后按二分拆分递归定位失败函数（必要时退化为逐函数执行）；保留失败函数的原始隔离源码。
-- 随后在该功能的**单程序策略**上运行独立的 Hypothesis 属性测试（预算 `--shrink-search-count`，默认 100，使用同一 seed），只在复现同一失败类别时失败，由 Hypothesis 自动缩减；报告中的 `original` 是隔离出的原始失败源码，`shrunk` 是独立缩减结果（同一类别；源码可能不同）。若搜索预算内没有找到同类失败，则保留隔离源码并记录未缩减。
+- 失败处理以原始批次的 `category` 为目标（后续验证和缩减都要求复现该类别）：
+  1. **可隔离失败**：二分拆分递归检查子集；只有单函数也能复现原始类别时才算隔离成功。隔离出的单函数是真实失败输入，作为 `original` 重新执行确认；随后在该功能的**单程序策略**上运行独立 Hypothesis 属性测试（预算 `--shrink-search-count`，默认 100，使用同一 seed），仍只接受同一失败类别，由 Hypothesis 自动缩减为 `shrunk`。
+  2. **仅组合失败**：所有单函数都不复现原始类别时，保留**完整失败批次**作为 `original`，绝不退化成第一个函数。对完整函数序列执行按函数集合的 delta debugging（ddmin：分块删除、取子集，每个候选重新执行，只保留仍触发原始类别的组合），最终得到仍触发原始失败的最小函数组合作为 `shrunk`。`original` 和 `shrunk` 都会重新执行并确认类别；若最小组合就是完整批次，也按原始输入回退记录。
+  3. **缩减回退**：delta debugging 异常/无法确认，或 `shrunk` 重新执行不再失败、类别与原始类别不符时，回退到完整 `original` 批次，保留原始错误类别，记录 `shrink_fallback=true`。报告类别始终不会因重跑意外通过而变成 `None`。
+- 失败条目的 `original_source`/`shrunk_source` 可能是单函数，也可能是包含 `target_0`、`target_1`... 的多函数翻译单元；同时记录 `failure_scope`（`single`/`batch`）、`original_function_count`、`shrunk_function_count`、`original_confirmed`、`shrunk_confirmed`、`shrink_fallback` 和 `delta_debug`（`calls`、`original_functions`、`shrunk_functions`、`reduced`、`fallback`）。`original_result`/`shrunk_result` 保存重新执行后的 `expected_values`、实际返回值、各后端阶段状态与诊断。
 - 单用例模式（`--batch-size 1`）仍直接使用 Hypothesis 对单个程序的自动缩减，保留原有行为作为对照。
 
 失败工件仍保存到：
@@ -162,7 +165,17 @@ build/differential/run-<时间>-<pid>/
     └── shrunk-1/{source.c,driver.c,...}
 ```
 
-`metadata.json`/`report.json` 包含类别、错误信息、种子、批次设置、原始/缩减源码路径、各后端结果、`replay_command` 与 `seed_reproduce_command`。`--replay` 重新执行单函数源码并保留工件；它通过解析 `int target(...)` 的参数个数选择同样的实参表，因此参数化失败源码也可直接 replay。只有确认过的失败才应 `--promote` 进入 `test/differential_regressions/`。
+多函数失败时，`original/` 与 `shrunk-1/` 的 `source.c` 包含多个 `target_N` 函数，`driver.c` 是对应多函数 driver（逐函数、逐实参组打印返回值），metadata 记录 `function_count`、`function_names`、`expected_values` 与完整结果。`metadata.json`/`report.json` 还包含类别、错误信息、种子、批次设置、来源路径、`replay_command` 与 `seed_reproduce_command`。
+
+`--replay` 支持以下输入：
+
+- 单函数 `int target(void)` 或 1～6 个 `int` 参数的 `int target(int p0, ...)`；
+- 多函数 `int target_0(...)`、`int target_1(...)`...（0～6 个 `int` 参数）；replay 会为所有函数生成统一 driver，按各自实参表逐个调用并校验全部返回值；
+- 失败工件中的 `source.c`：自动发现同目录 `driver.c` 并复用对应 driver；对提升到永久回归目录或单独复制出来的多函数源码，则按函数签名自动生成 driver；
+- 同时含 `source.c` 与 `driver.c` 的工件目录（例如 `--replay failures/.../shrunk-1`）；
+- 永久回归目录（顶层 `.c` 文件逐个 replay，`driver.c` 不会被误当作测试源码）。
+
+多函数 replay 中，`test_emit_expr` 仍逐函数拆分源码后编译并拼接完整汇编，正式 TTC、GCC、Clang 则编译完整多函数翻译单元，保持四条验证路径。只有重新执行确认过的失败才应 `--promote` 进入 `test/differential_regressions/`。
 
 ## 覆盖率与耗时报告
 
@@ -205,6 +218,9 @@ build/differential-venv/bin/python test/differential_selftest.py
 - 单用例模拟错误：假 `test_emit_expr` 只在源码包含 `*` 时返回错误，验证检测、Hypothesis 缩减、成功者/失败者工件、replay、promote、目录 replay；
 - 批量模拟错误：假 `test_emit_expr` 只在源码包含 `+` 时返回错误，验证批次拆分/隔离、独立单程序缩减、工件与 replay；
 - 模拟编译失败：检测 `compile_failure` 并缩减；
+- 仅多函数组合失败：假 TTC 在翻译单元包含 ≥2 个函数时编译失败、单函数时委托真实 TTC；验证完整原始批次（3 函数）被保存、按函数集合 delta debugging 缩减到最小 2 函数组合、original/shrunk 重跑确认、原始类别 `compile_failure` 保留、多函数 driver/工件、以及原目录/工件目录/独立复制源码的多函数 replay；
+- delta debugging 最小组合：在 4 个函数中用定向失败谓词验证只保留真正触发失败的两个特定函数；
+- 缩减回退：构造 ddmin 不可用以及 shrunk 重跑通过的情形，验证回退到完整原始批次并保留原始错误类别和确认标记；
 - 固定种子复现：单用例模式与批量模式分别重跑并比较 `case_digests`；
 - 覆盖/耗时报告字段：dependency 依赖敏感性 100%、params 元数/参数敏感性、后端 compile/link/run 计时存在。
 
@@ -233,6 +249,7 @@ build/differential-venv/bin/python test/differential_selftest.py
 
 - 本轮不测试 namespace、指针、函数调用、分支和循环；测试路径不依赖当前 Namespace/Name Mangling 开发中的内部表示。
 - 批量模式当前串行执行，未实现并行；如需并行应限制并发数，避免抢占 WSL 资源。
-- 批量失败后独立缩减是在单程序策略上重新寻找同类失败并缩减，得到的 `shrunk` 可能与隔离出的原始失败程序不同（但类别一致）；如需严格从原始程序开始缩减，需要 Hypothesis 内部缓冲/自定义缩减器支持。
+- 可隔离为单函数的批量失败，单程序独立缩减是在策略上重新寻找同类失败并缩减，`shrunk` 可能与隔离出的原始失败程序不同（但类别一致）。仅组合失败使用按函数集合的 delta debugging，`shrunk` 是原始批次的子集，保持原始函数体不变；不在函数集合缩减后继续做函数体内 Hypothesis 缩减，如需这种缩减需要 Hypothesis 内部缓冲或额外缩减器支持。
+- 多函数 replay 按 `int target(...)`/`int target_N(...)` 函数名与 0～6 个 `int` 参数解析；生成源码以外的自定义函数名、指针参数或辅助函数不在自动 driver 支持范围内。
 - 未来语法（指针、调用、if/while）建议各加独立的 `diffgen/<feature>.py` 模块并注册到 `FEATURES`/`--only` 与 `_program_strategy`；扩展类型/转换时同步扩展 `diffgen/types.py` 与属性测试。
 - 批量主路径复用 `benchmark.py` 的 `Case`/`Sample`、`check_values`、`failure_text` 与超时常量；`test_emit_expr` 的单函数接口导致未折叠路径不能完全批处理，这是当前效率上限之一。

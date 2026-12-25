@@ -10,10 +10,20 @@ Generated programs are executed through four paths:
 
 Functions may have 0..6 int parameters.  A unified GCC driver prints complete
 int return values (one line per driver argument set), never exit statuses.
-Several independent functions can be merged into one translation unit; on a
-batch failure the batch is split recursively to isolate failing functions and
-Hypothesis still shrinks the failing programs.  `--batch-size 1` preserves the
-original single-case execution mode for comparison.
+Several independent functions can be merged into one translation unit.  On a
+batch failure the original failure category is preserved:
+
+* if one function reproduces that category, it is isolated and shrunk with a
+  single-program Hypothesis run;
+* otherwise the complete batch is saved, delta debugging over function sets
+  finds a minimal subset that still fails with the original category, and the
+  original and shrunk inputs are re-executed and confirmed before reporting;
+* if shrinking cannot confirm the failure, the original batch is retained and
+  the original category is preserved.
+
+Multi-function failure inputs (``target_0``, ``target_1``, ...) and their driver
+are supported by saved artifacts and by ``--replay``.  ``--batch-size 1``
+preserves the original single-case execution mode for comparison.
 """
 
 from __future__ import annotations
@@ -119,10 +129,17 @@ class DifferentialFailure(Exception):
         message: str,
         *,
         program: Program | None = None,
+        programs: Sequence[Program] | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
-        self.program = program
+        if programs is None and program is not None:
+            programs = (program,)
+        self.programs: tuple[Program, ...] = tuple(programs or ())
+        self.program: Program | None = (
+            program if program is not None
+            else (self.programs[0] if len(self.programs) == 1 else None)
+        )
         self.details = details or {}
 
 
@@ -170,10 +187,12 @@ def make_failure(
     message: str,
     *,
     program: Program | None = None,
+    programs: Sequence[Program] | None = None,
     details: dict[str, Any] | None = None,
 ) -> DifferentialFailure:
     cls = FAILURE_CLASSES.get(category, DifferentialFailure)
-    return cls(message, program=program, details=details)
+    return cls(
+        message, program=program, programs=programs, details=details)
 
 
 @dataclass
@@ -560,6 +579,20 @@ def _expected_for_programs(
     return per_program, flat
 
 
+def _program_function_names(programs: Sequence[Program]) -> list[str]:
+    if len(programs) == 1:
+        return ["target"]
+    return [f"target_{index}" for index in range(len(programs))]
+
+
+def _render_program_set(programs: Sequence[Program]) -> str:
+    names = _program_function_names(programs)
+    return "".join(
+        render_program(program, name)
+        for program, name in zip(programs, names)
+    )
+
+
 def _function_signature(program: Program, name: str) -> str:
     if program.params:
         params = ", ".join(f"int {param}" for param in program.params)
@@ -592,20 +625,37 @@ def _build_driver(
     return driver, labels
 
 
-def _driver_for_signature(arity: int) -> tuple[str, list[str]]:
-    arg_sets = ((),) if arity == 0 else arg_sets_for_arity(arity)
-    lines = ["#include <stdio.h>", ""]
-    lines.append("int target(void);" if arity == 0 else
-                 "int target(" + ", ".join("int" for _ in range(arity)) + ");")
-    lines.append("")
-    lines.append("int main(void) {")
+def _driver_for_functions(
+    functions: Sequence[tuple[str, int]],
+) -> tuple[str, list[str]]:
+    declarations: list[str] = []
+    calls: list[str] = []
     labels: list[str] = []
-    for index, args in enumerate(arg_sets):
-        call_args = ", ".join(str(value) for value in args)
-        lines.append(f'    printf("%d\\n", target({call_args}));')
-        labels.append("target" if len(arg_sets) == 1 else f"target[arg{index}]")
-    lines.extend(("    return 0;", "}"))
-    return "\n".join(lines) + "\n", labels
+    for name, arity in functions:
+        signature = "void" if arity == 0 else ", ".join(
+            "int" for _ in range(arity))
+        declarations.append(f"int {name}({signature});")
+        arg_sets = ((),) if arity == 0 else arg_sets_for_arity(arity)
+        for index, args in enumerate(arg_sets):
+            call_args = ", ".join(str(value) for value in args)
+            calls.append(f'    printf("%d\\n", {name}({call_args}));')
+            labels.append(
+                name if len(arg_sets) == 1 else f"{name}[arg{index}]")
+    driver = (
+        "#include <stdio.h>\n\n"
+        + "\n".join(declarations)
+        + "\n\nint main(void) {\n"
+        + "\n".join(calls)
+        + "\n    return 0;\n}\n"
+    )
+    return driver, labels
+
+
+@dataclass(frozen=True)
+class ReplayFunction:
+    name: str
+    arity: int
+    source: str
 
 
 def _strip_gnu_stack(text: str) -> str:
@@ -831,12 +881,8 @@ def execute_programs(
 ) -> CaseResult:
     if not programs:
         raise ValueError("at least one program is required")
-    names = ["target"] if len(programs) == 1 else [
-        f"target_{index}" for index in range(len(programs))
-    ]
-    source_text = "".join(
-        render_program(program, name) for program, name in zip(programs, names)
-    )
+    names = _program_function_names(programs)
+    source_text = _render_program_set(programs)
     driver_text, labels = _build_driver(programs, names)
     _expected_per_program, expected_flat = _expected_for_programs(programs)
     fold_inputs = [
@@ -857,31 +903,128 @@ def execute_programs(
     return result
 
 
-def _parse_target_arity(source_text: str) -> int:
-    match = re.search(r"\bint\s+target\s*\(([^)]*)\)", source_text)
-    if not match:
-        raise ValueError("replay source must define int target(...)")
-    params = match.group(1).strip()
-    if params in ("", "void"):
-        return 0
-    parts = [part.strip() for part in params.split(",")]
-    if not 1 <= len(parts) <= 6:
-        raise ValueError("target may have at most 6 int parameters")
-    return len(parts)
+def _matching_brace(text: str, open_index: int) -> int:
+    depth = 0
+    state = "normal"
+    index = open_index
+    while index < len(text):
+        char = text[index]
+        nxt = text[index + 1] if index + 1 < len(text) else ""
+        if state == "line":
+            if char == "\n":
+                state = "normal"
+            index += 1
+            continue
+        if state == "block":
+            if char == "*" and nxt == "/":
+                state = "normal"
+                index += 2
+                continue
+            index += 1
+            continue
+        if state == "string":
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                state = "normal"
+            index += 1
+            continue
+        if state == "char":
+            if char == "\\":
+                index += 2
+                continue
+            if char == "'":
+                state = "normal"
+            index += 1
+            continue
+        if char == "/" and nxt == "/":
+            state = "line"
+            index += 2
+            continue
+        if char == "/" and nxt == "*":
+            state = "block"
+            index += 2
+            continue
+        if char == '"':
+            state = "string"
+            index += 1
+            continue
+        if char == "'":
+            state = "char"
+            index += 1
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    raise ValueError("unbalanced braces in replay source")
+
+
+def _parse_replay_functions(source_text: str) -> list[ReplayFunction]:
+    pattern = re.compile(
+        r"\bint\s+(target(?:_\d+)?)\s*\(([^)]*)\)\s*\{")
+    functions: list[ReplayFunction] = []
+    seen: set[str] = set()
+    for match in pattern.finditer(source_text):
+        name = match.group(1)
+        if name in seen:
+            raise ValueError(f"duplicate test function {name!r}")
+        seen.add(name)
+        params = match.group(2).strip()
+        if params in ("", "void"):
+            arity = 0
+        else:
+            parts = [part for part in params.split(",") if part.strip()]
+            if not 1 <= len(parts) <= 6:
+                raise ValueError(
+                    f"{name} has unsupported parameter count {len(parts)}")
+            arity = len(parts)
+        close = _matching_brace(source_text, match.end() - 1)
+        functions.append(ReplayFunction(
+            name=name,
+            arity=arity,
+            source=source_text[match.start():close + 1] + "\n",
+        ))
+    if not functions:
+        raise ValueError(
+            "replay source must define int target(...) or int target_N(...)")
+    return functions
 
 
 def _evaluate_replay_source(
     source_text: str,
     folder: Path,
     config: Config,
+    *,
+    source_path: Optional[Path] = None,
 ) -> CaseResult:
-    arity = _parse_target_arity(source_text)
-    driver_text, labels = _driver_for_signature(arity)
+    functions = _parse_replay_functions(source_text)
+    generated_driver, labels = _driver_for_functions(
+        [(function.name, function.arity) for function in functions])
+    driver_text = generated_driver
+    driver_source = "generated"
+    if source_path is not None:
+        sibling = source_path.parent / "driver.c"
+        if sibling.is_file():
+            sibling_text = sibling.read_text(encoding="utf-8")
+            # Artifacts store the driver used for this source.  Only reuse it
+            # when it has the expected number of printf result lines.
+            if len(re.findall(r'printf\("%d\\n"', sibling_text)) == len(labels):
+                driver_text = sibling_text
+                driver_source = "sibling"
+    fold_inputs = (
+        [source_text] if len(functions) == 1
+        else [function.source for function in functions]
+    )
     output_count = len(labels)
     result = _execute_source(
         source_text,
         driver_text,
-        [source_text],
+        fold_inputs,
         None,
         output_count,
         config,
@@ -892,6 +1035,11 @@ def _evaluate_replay_source(
     _write_json(folder / "metadata.json", {
         "source_sha256": _sha256(source_text),
         "expected_values": None,
+        "functions": [
+            {"name": function.name, "arity": function.arity}
+            for function in functions
+        ],
+        "driver_source": driver_source,
         "category": result.category,
         "message": result.message,
         "result": result.to_dict(),
@@ -910,6 +1058,7 @@ class RunState:
     passed: int = 0
     case_digests: list[dict[str, Any]] = field(default_factory=list)
     first_failure_program: Optional[Program] = None
+    first_failure_programs: Optional[tuple[Program, ...]] = None
     first_failure_category: Optional[str] = None
     first_failure_message: str = ""
     first_failure_details: dict[str, Any] = field(default_factory=dict)
@@ -921,8 +1070,19 @@ class RunState:
         message: str,
         details: dict[str, Any],
     ) -> None:
-        if self.first_failure_program is None:
-            self.first_failure_program = program
+        self.record_first_failure_set((program,), category, message, details)
+
+    def record_first_failure_set(
+        self,
+        programs: Sequence[Program],
+        category: str,
+        message: str,
+        details: dict[str, Any],
+    ) -> None:
+        if self.first_failure_programs is None:
+            self.first_failure_programs = tuple(programs)
+            self.first_failure_program = (
+                programs[0] if len(programs) == 1 else None)
             self.first_failure_category = category
             self.first_failure_message = message
             self.first_failure_details = details
@@ -996,9 +1156,14 @@ def _isolate_batch_failures(
     config: Config,
     state: RunState,
     parent_result: CaseResult,
+    target_category: Optional[str],
 ) -> list[tuple[Program, CaseResult]]:
+    def matches(result: CaseResult) -> bool:
+        return result.failed and (
+            target_category is None or result.category == target_category)
+
     if len(programs) == 1:
-        return [(programs[0], parent_result)]
+        return [(programs[0], parent_result)] if matches(parent_result) else []
     middle = len(programs) // 2
     failures: list[tuple[Program, CaseResult]] = []
     for subset in (programs[:middle], programs[middle:]):
@@ -1008,17 +1173,87 @@ def _isolate_batch_failures(
         if not result.failed:
             continue
         if len(subset) == 1:
-            failures.append((subset[0], result))
+            if matches(result):
+                failures.append((subset[0], result))
         else:
             failures.extend(_isolate_batch_failures(
-                subset, config, state, result))
-    if not failures:
-        # Defensive fallback for batch-only failures: check each function.
-        for program in programs:
-            result = _test_batch([program], config, state)
-            if result.failed:
-                failures.append((program, result))
+                subset, config, state, result, target_category))
     return failures
+
+
+def _delta_debug_batch(
+    programs: Sequence[Program],
+    config: Config,
+    state: RunState,
+    target_category: str,
+) -> Optional[tuple[tuple[Program, ...], CaseResult, dict[str, Any]]]:
+    """Minimize the function subset that still triggers the original failure.
+
+    This is complement/subset delta debugging (ddmin) over the function
+    indices.  A candidate is retained only if a fresh execution fails with the
+    same category as the original batch failure.
+    """
+    current = list(range(len(programs)))
+    granularity = 2
+    calls = 0
+
+    def run_candidate(indices: Sequence[int]) -> Optional[CaseResult]:
+        nonlocal calls
+        if not indices:
+            return None
+        result = _test_batch([programs[i] for i in indices], config, state)
+        calls += 1
+        if result.failed and result.category == target_category:
+            return result
+        return None
+
+    while len(current) >= 2:
+        chunk_size = max(1, math.ceil(len(current) / granularity))
+        chunks = [
+            current[index:index + chunk_size]
+            for index in range(0, len(current), chunk_size)
+        ]
+        reduced = False
+        for chunk in chunks:
+            if len(chunk) >= len(current):
+                continue
+            removed = set(chunk)
+            candidate = [index for index in current if index not in removed]
+            if run_candidate(candidate) is not None:
+                current = candidate
+                granularity = max(2, granularity - 1)
+                reduced = True
+                break
+        if reduced:
+            continue
+        for chunk in chunks:
+            if len(chunk) >= len(current):
+                continue
+            if run_candidate(chunk) is not None:
+                current = chunk
+                granularity = 2
+                reduced = True
+                break
+        if reduced:
+            continue
+        if granularity >= len(current):
+            break
+        granularity = min(len(current), granularity * 2)
+
+    final_result = run_candidate(current)
+    if final_result is None:
+        return None
+    return (
+        tuple(programs[index] for index in current),
+        final_result,
+        {
+            "calls": calls,
+            "original_functions": len(programs),
+            "shrunk_functions": len(current),
+            "reduced": len(current) < len(programs),
+            "fallback": False,
+        },
+    )
 
 
 def _run_one_hypothesis_batch(
@@ -1041,8 +1276,10 @@ def _run_one_hypothesis_batch(
         result = _test_batch(programs, config, state)
     except Exception as exc:  # noqa: BLE001
         message = f"runner error: {type(exc).__name__}: {exc}"
-        state.record_first_failure(programs[0], GENERATOR_ERROR, message, {})
-        raise GeneratorFailure(message, program=programs[0], details={}) from exc
+        state.record_first_failure_set(
+            programs, GENERATOR_ERROR, message, {})
+        raise GeneratorFailure(
+            message, programs=programs, details={}) from exc
     state.coverage.add_timings(result.timings)
 
     if not result.failed:
@@ -1056,17 +1293,77 @@ def _run_one_hypothesis_batch(
     for program, values in zip(programs, expected_per_program):
         state.coverage.record(program, tuple(values), passed=False)
 
-    failures = _isolate_batch_failures(programs, config, state, result)
-    if not failures:
-        # The batch failed as a whole though every function passed alone.
-        # Keep the batch result as a last-resort failure report.
-        failures = [(programs[0], result)]
-    program, singleton = failures[0]
-    category = singleton.category or GENERATOR_ERROR
-    state.record_first_failure(
-        program, category, singleton.message, singleton.to_dict())
-    cls = FAILURE_CLASSES.get(category, DifferentialFailure)
-    raise cls(singleton.message, program=program, details=singleton.to_dict())
+    target_category = result.category or GENERATOR_ERROR
+    singleton_failures = _isolate_batch_failures(
+        programs, config, state, result, target_category)
+    if singleton_failures:
+        program, singleton = singleton_failures[0]
+        category = singleton.category or target_category
+        state.record_first_failure(
+            program, category, singleton.message, singleton.to_dict())
+        cls = FAILURE_CLASSES.get(category, DifferentialFailure)
+        raise cls(
+            singleton.message, program=program, details=singleton.to_dict())
+
+    # The batch fails only as a combination: no single function reproduces the
+    # original failure category.  Preserve the complete failing batch and run
+    # delta debugging over function sets to find a minimal failing subset.
+    original_programs = tuple(programs)
+    shrunk_programs = original_programs
+    shrunk_result = result
+    debug_info: dict[str, Any] = {
+        "calls": 0,
+        "original_functions": len(programs),
+        "shrunk_functions": len(programs),
+        "reduced": False,
+        "fallback": False,
+    }
+    try:
+        minimized = _delta_debug_batch(
+            programs, config, state, target_category)
+    except Exception as exc:  # noqa: BLE001
+        minimized = None
+        debug_info["error"] = f"{type(exc).__name__}: {exc}"
+    if minimized is not None:
+        candidate_programs, candidate_result, candidate_info = minimized
+        if (
+            candidate_result.failed
+            and candidate_result.category == target_category
+        ):
+            shrunk_programs = candidate_programs
+            shrunk_result = candidate_result
+            debug_info = candidate_info
+            if not debug_info.get("reduced", False):
+                debug_info["fallback"] = True
+        else:
+            debug_info["fallback"] = True
+    else:
+        debug_info["fallback"] = True
+    if debug_info.get("fallback") or not (
+        shrunk_result.failed and shrunk_result.category == target_category
+    ):
+        shrunk_programs = original_programs
+        shrunk_result = result
+        debug_info["fallback"] = True
+        debug_info["shrunk_functions"] = len(original_programs)
+
+    state.record_first_failure_set(
+        original_programs,
+        target_category,
+        result.message,
+        result.to_dict(),
+    )
+    details = shrunk_result.to_dict()
+    details["failure_scope"] = "batch"
+    details["original_function_count"] = len(original_programs)
+    details["shrunk_function_count"] = len(shrunk_programs)
+    details["delta_debug"] = debug_info
+    cls = FAILURE_CLASSES.get(target_category, DifferentialFailure)
+    raise cls(
+        shrunk_result.message or result.message,
+        programs=shrunk_programs,
+        details=details,
+    )
 
 
 def _flatten_exceptions(exc: BaseException) -> list[BaseException]:
@@ -1093,21 +1390,71 @@ def _write_json(path: Path, payload: Any) -> None:
     )
 
 
+def _write_program_input_files(
+    programs: Sequence[Program],
+    folder: Path,
+) -> None:
+    programs = tuple(programs)
+    names = _program_function_names(programs)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "source.c").write_text(
+        _render_program_set(programs), encoding="utf-8")
+    driver, _labels = _build_driver(programs, names)
+    (folder / "driver.c").write_text(driver, encoding="utf-8")
+
+
 def _save_detailed_case(
-    program: Program,
+    programs: Sequence[Program] | Program,
     folder: Path,
     config: Config,
 ) -> CaseResult:
+    if isinstance(programs, Program):
+        programs = (programs,)
+    programs = tuple(programs)
+    if not programs:
+        raise ValueError("cannot save a failure with no programs")
+    shutil.rmtree(folder, ignore_errors=True)
     result = execute_programs(
-        [program], folder, config, keep_artifacts=True)
+        programs, folder, config, keep_artifacts=True)
+    names = _program_function_names(programs)
     _write_json(folder / "metadata.json", {
-        "source_sha256": _sha256(render_program(program)),
+        "source_sha256": _sha256(_render_program_set(programs)),
         "expected_values": result.expected_values,
+        "function_count": len(programs),
+        "function_names": names,
         "category": result.category,
         "message": result.message,
         "result": result.to_dict(),
     })
     return result
+
+
+def _save_confirmed_case(
+    programs: Sequence[Program],
+    folder: Path,
+    config: Config,
+    expected_category: str,
+) -> tuple[CaseResult, bool]:
+    """Save and re-execute a failure input, confirming the expected category."""
+    result = _save_detailed_case(programs, folder, config)
+    if result.failed and result.category == expected_category:
+        return result, True
+    # Retry once: the saved original/shrunk input must be a real reproducer.
+    retry = _save_detailed_case(programs, folder, config)
+    return retry, bool(
+        retry.failed and retry.category == expected_category)
+
+
+def _leaf_programs(
+    leaf: BaseException,
+    fallback: Sequence[Program],
+) -> tuple[Program, ...]:
+    programs = tuple(getattr(leaf, "programs", ()) or ())
+    if not programs:
+        program = getattr(leaf, "program", None)
+        if program is not None:
+            programs = (program,)
+    return programs if programs else tuple(fallback)
 
 
 def _save_hypothesis_failure(
@@ -1127,55 +1474,152 @@ def _save_hypothesis_failure(
     failure_root = state.run_dir / "failures" / failure_id
     failure_root.mkdir(parents=True, exist_ok=True)
 
-    original_program = state.first_failure_program
+    original_programs = tuple(state.first_failure_programs or ())
+    if not original_programs and state.first_failure_program is not None:
+        original_programs = (state.first_failure_program,)
+    if not original_programs:
+        original_programs = _leaf_programs(leaves[0], ())
+
     original_folder = failure_root / "original"
+    original_category = (
+        state.first_failure_category
+        or getattr(leaves[0], "category", None)
+        or GENERATOR_ERROR
+    )
     original_result: Optional[CaseResult] = None
-    if original_program is not None:
+    original_confirmed = False
+    original_error = ""
+    if original_programs:
         try:
-            original_result = _save_detailed_case(
-                original_program, original_folder, config)
+            original_result, original_confirmed = _save_confirmed_case(
+                original_programs, original_folder, config, original_category)
         except Exception as exc2:  # noqa: BLE001
+            original_error = str(exc2)
             original_result = CaseResult(
                 expected_values=None,
                 category=GENERATOR_ERROR,
                 message=f"could not re-run original failure: {exc2}",
             )
-            original_folder.mkdir(parents=True, exist_ok=True)
-            (original_folder / "source.c").write_text(
-                render_program(original_program), encoding="utf-8")
+            try:
+                _write_program_input_files(
+                    original_programs, original_folder)
+            except Exception as exc3:  # noqa: BLE001
+                original_error += f"; write failed: {exc3}"
+    else:
+        original_folder.mkdir(parents=True, exist_ok=True)
 
     failure_entries: list[dict[str, Any]] = []
-    seen_sources: set[tuple[str, str]] = set()
+    seen_inputs: set[tuple[str, str]] = set()
     for index, leaf in enumerate(leaves, 1):
-        program = leaf.program
-        category = getattr(leaf, "category", GENERATOR_ERROR)
+        leaf_category = (
+            getattr(leaf, "category", None)
+            or state.first_failure_category
+            or original_category
+        )
+        leaf_programs = _leaf_programs(leaf, original_programs)
+        if not leaf_programs:
+            shrunk_folder = failure_root / f"shrunk-{index}"
+            shrunk_folder.mkdir(parents=True, exist_ok=True)
+            failure_entries.append({
+                "feature": state.feature,
+                "category": leaf_category or GENERATOR_ERROR,
+                "message": str(leaf),
+                "seed": config.seed,
+                "count": config.count,
+                "batch_size": config.batch_size,
+                "shrink_search_count": config.shrink_search_count,
+                "original_source": _relative(
+                    original_folder / "source.c", state.run_dir),
+                "shrunk_source": _relative(
+                    shrunk_folder / "source.c", state.run_dir),
+                "artifacts": _relative(failure_root, state.run_dir),
+                "replay_command": "",
+                "seed_reproduce_command": "",
+                "original_category": original_category,
+                "original_message": state.first_failure_message,
+                "original_result": (
+                    original_result.to_dict()
+                    if original_result is not None else None),
+                "shrunk_result": None,
+                "failure_scope": "unknown",
+                "original_function_count": len(original_programs),
+                "shrunk_function_count": 0,
+                "shrink_fallback": True,
+                "original_confirmed": original_confirmed,
+                "delta_debug": None,
+                "hypothesis_exception": str(leaf),
+            })
+            continue
+
+        key = (leaf_category, _render_program_set(leaf_programs))
+        if key in seen_inputs:
+            continue
+        seen_inputs.add(key)
+
+        leaf_details = getattr(leaf, "details", None) or {}
+        delta_debug = leaf_details.get("delta_debug")
+        fallback = bool(
+            isinstance(delta_debug, dict) and delta_debug.get("fallback"))
         shrunk_folder = failure_root / f"shrunk-{index}"
         shrunk_result: Optional[CaseResult] = None
-        if program is not None:
-            source = render_program(program)
-            key = (category, source)
-            if key in seen_sources:
-                continue
-            seen_sources.add(key)
-            try:
-                shrunk_result = _save_detailed_case(
-                    program, shrunk_folder, config)
-            except Exception as exc2:  # noqa: BLE001
-                shrunk_result = CaseResult(
-                    expected_values=None,
-                    category=GENERATOR_ERROR,
-                    message=f"could not re-run shrunk failure: {exc2}",
-                )
-                shrunk_folder.mkdir(parents=True, exist_ok=True)
-                (shrunk_folder / "source.c").write_text(source, encoding="utf-8")
-        else:
-            shrunk_folder.mkdir(parents=True, exist_ok=True)
+        shrunk_confirmed = False
+        shrink_error = ""
+        try:
+            shrunk_result, shrunk_confirmed = _save_confirmed_case(
+                leaf_programs, shrunk_folder, config, leaf_category)
+        except Exception as exc2:  # noqa: BLE001
+            shrunk_result = None
+            shrink_error = str(exc2)
+        if not shrunk_confirmed:
+            # Requirement: if shrinking did not reproduce the failure, fall
+            # back to the original failing input and keep its category.
+            fallback = True
+            leaf_programs = original_programs
+            leaf_category = (
+                original_category or state.first_failure_category
+                or leaf_category or GENERATOR_ERROR)
+            if original_programs:
+                try:
+                    shrunk_result, shrunk_confirmed = _save_confirmed_case(
+                        original_programs,
+                        shrunk_folder,
+                        config,
+                        leaf_category,
+                    )
+                except Exception as exc3:  # noqa: BLE001
+                    shrunk_result = None
+                    shrink_error = (
+                        f"{shrink_error}; fallback: {exc3}".strip("; "))
+            if not shrunk_confirmed:
+                # Preserve the already-confirmed original result/files if a
+                # repeat run failed unexpectedly.
+                if original_result is not None:
+                    shrunk_result = original_result
+                if not (shrunk_folder / "source.c").is_file():
+                    try:
+                        _write_program_input_files(
+                            original_programs, shrunk_folder)
+                    except Exception:  # noqa: BLE001
+                        pass
 
         effective_category = (
-            shrunk_result.category if shrunk_result is not None else category
+            shrunk_result.category
+            if (
+                shrunk_result is not None
+                and shrunk_result.failed
+                and shrunk_result.category
+            )
+            else leaf_category
         )
+        if effective_category is None:
+            effective_category = original_category or GENERATOR_ERROR
+        if fallback:
+            effective_category = (
+                original_category or effective_category or GENERATOR_ERROR)
         effective_message = (
-            shrunk_result.message if shrunk_result is not None else str(leaf)
+            shrunk_result.message
+            if shrunk_result is not None and shrunk_result.message
+            else str(leaf)
         )
         shrunk_source_path = shrunk_folder / "source.c"
         original_source_path = original_folder / "source.c"
@@ -1202,7 +1646,7 @@ def _save_hypothesis_failure(
             "artifacts": _relative(failure_root, state.run_dir),
             "replay_command": replay_command,
             "seed_reproduce_command": seed_command,
-            "original_category": state.first_failure_category,
+            "original_category": original_category,
             "original_message": state.first_failure_message,
             "original_result": (
                 original_result.to_dict() if original_result is not None else None
@@ -1210,6 +1654,21 @@ def _save_hypothesis_failure(
             "shrunk_result": (
                 shrunk_result.to_dict() if shrunk_result is not None else None
             ),
+            "failure_scope": (
+                "single" if len(original_programs) == 1
+                else "batch" if len(original_programs) > 1 else "unknown"
+            ),
+            "original_function_count": len(original_programs),
+            "shrunk_function_count": len(leaf_programs),
+            "shrink_fallback": fallback,
+            "original_confirmed": original_confirmed,
+            "shrunk_confirmed": bool(
+                shrunk_confirmed and shrunk_result is not None
+                and shrunk_result.failed
+                and shrunk_result.category == effective_category),
+            "delta_debug": delta_debug,
+            "shrink_error": shrink_error or None,
+            "original_error": original_error or None,
             "hypothesis_exception": str(leaf),
         })
 
@@ -1226,8 +1685,12 @@ def _save_hypothesis_failure(
         "max_block_depth": config.max_block_depth,
         "command": list(command),
         "hypothesis_seed": config.seed,
-        "original_category": state.first_failure_category,
+        "original_category": original_category,
         "original_message": state.first_failure_message,
+        "original_function_count": len(original_programs),
+        "original_confirmed": original_confirmed,
+        "shrink_fallback": bool(
+            failure_entries and failure_entries[0].get("shrink_fallback")),
         "failures": failure_entries,
     }
     _write_json(failure_root / "metadata.json", metadata)
@@ -1288,7 +1751,13 @@ def _run_hypothesis_feature(
     except Exception as exc:
         status = "failed"
         error_text = f"{type(exc).__name__}: {exc}"
-        if batch_size > 1 and state.first_failure_program is not None:
+        first_failure_programs = tuple(
+            state.first_failure_programs or (
+                () if state.first_failure_program is None
+                else (state.first_failure_program,)
+            )
+        )
+        if batch_size > 1 and len(first_failure_programs) == 1:
             searched = _independent_shrink_search(
                 config, feature, state, state.first_failure_category)
             if searched is not None:
@@ -1559,6 +2028,13 @@ def _print_feature_summary(feature: str, report: dict[str, Any]) -> None:
             print(f"  message: {failure['message']}")
             print(f"  original: {failure.get('original_source')}")
             print(f"  shrunk:   {failure.get('shrunk_source')}")
+            original_count = failure.get("original_function_count", 1)
+            shrunk_count = failure.get("shrunk_function_count", 1)
+            if original_count > 1 or shrunk_count > 1:
+                print(
+                    f"  functions: original={original_count}, "
+                    f"shrunk={shrunk_count}, "
+                    f"fallback={failure.get('shrink_fallback', False)}")
             print(f"  replay:   {failure.get('replay_command')}")
 
 
@@ -1589,9 +2065,15 @@ def _run_generation(config: Config, command: Sequence[str]) -> tuple[int, dict[s
 def _replay_sources(config: Config) -> list[Path]:
     assert config.replay is not None
     if config.replay.is_dir():
+        if (
+            (config.replay / "source.c").is_file()
+            and (config.replay / "driver.c").is_file()
+        ):
+            return [config.replay / "source.c"]
         return sorted(
             path for path in config.replay.iterdir()
-            if path.is_file() and path.suffix == ".c")
+            if path.is_file() and path.suffix == ".c"
+            and path.name != "driver.c")
     return [config.replay]
 
 
@@ -1607,7 +2089,8 @@ def _run_replay(config: Config, command: Sequence[str]) -> tuple[int, dict[str, 
     for index, source_path in enumerate(sources, 1):
         folder = run_dir / "replay" / f"{index:03d}-{source_path.stem}"
         source_text = source_path.read_text(encoding="utf-8")
-        result = _evaluate_replay_source(source_text, folder, config)
+        result = _evaluate_replay_source(
+            source_text, folder, config, source_path=source_path)
         entry = {
             "source": str(source_path),
             "category": result.category,
