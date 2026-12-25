@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Hypothesis-powered differential testing for TTC.
 
-Each generated program defines `int target(void)`.  The same source is run
-through four paths:
+Generated programs are executed through four paths:
 
 * TTC's normal `ttc -S` path (constant folding enabled)
 * TTC's `test_emit_expr` path (folding disabled)
 * GCC -O0
 * Clang -O0, when available
 
-A tiny `driver.c` calls `target()` and prints its complete 32-bit int return
-value with `%d`; it never relies on the process exit status (only 8 bits).
-
-See test/differential.md for usage, failure categories, and regression flow.
+Functions may have 0..6 int parameters.  A unified GCC driver prints complete
+int return values (one line per driver argument set), never exit statuses.
+Several independent functions can be merged into one translation unit; on a
+batch failure the batch is split recursively to isolate failing functions and
+Hypothesis still shrinks the failing programs.  `--batch-size 1` preserves the
+original single-case execution mode for comparison.
 """
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -33,10 +36,6 @@ from typing import Any, Optional, Sequence
 
 sys.dont_write_bytecode = True
 
-# Keep the suggested `python3 test/differential.py ...` command working in
-# this workspace when Hypothesis was installed into the throwaway venv under
-# build/ instead of the system Python.  On a fresh checkout the error below
-# tells the user how to install the dependency.
 try:
     import hypothesis as _hypothesis  # noqa: F401
 except ModuleNotFoundError:
@@ -55,7 +54,15 @@ except ModuleNotFoundError:
         "  build/differential-venv/bin/pip install -r test/differential-requirements.txt"
     )
 
-from hypothesis import HealthCheck, Verbosity, given, seed, settings
+from hypothesis import (
+    HealthCheck,
+    Phase,
+    Verbosity,
+    given,
+    seed,
+    settings,
+    strategies as st,
+)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -66,20 +73,25 @@ import benchmark  # noqa: E402
 from diffgen import (  # noqa: E402
     Program,
     UnsafeOperation,
+    arg_sets_for_arity,
     assignment_program_strategy,
-    eval_program,
+    dependency_program_strategy,
+    eval_program_values,
     expression_program_strategy,
+    params_program_strategy,
+    program_arg_sets,
     render_program,
+    scope_program_strategy,
 )
+from diffgen.stats import CoverageAccumulator  # noqa: E402
 
 TOOL_NAME = "ttc-differential"
-SCHEMA_VERSION = 1
-FEATURES = ("expression", "assignment")
+SCHEMA_VERSION = 2
+FEATURES = ("expression", "assignment", "dependency", "scope", "params")
 BACKENDS = ("ttc", "unfolded", "gcc", "clang")
 TTC_BACKENDS = ("ttc", "unfolded")
 REFERENCE_BACKENDS = ("gcc", "clang")
 
-# Failure categories required by the differential report.
 COMPILE_FAILURE = "compile_failure"
 ASSEMBLE_OR_LINK_FAILURE = "assemble_or_link_failure"
 RUN_FAILURE = "run_failure"
@@ -98,20 +110,8 @@ CATEGORIES = (
     GENERATOR_ERROR,
 )
 
-DRIVER_SOURCE = """#include <stdio.h>
-
-int target(void);
-
-int main(void) {
-    printf("%d\\n", target());
-    return 0;
-}
-"""
-
 
 class DifferentialFailure(Exception):
-    """Hypothesis sees one exception subclass per failure category."""
-
     category = "failure"
 
     def __init__(
@@ -185,6 +185,8 @@ class Config:
     count: int
     seed: int
     only: str
+    batch_size: int
+    shrink_search_count: int
     max_depth: int
     max_variables: int
     max_statements: int
@@ -206,6 +208,14 @@ class Config:
             return BACKENDS
         return ("ttc", "unfolded", "gcc")
 
+    @property
+    def effective_batch_size(self) -> int:
+        return max(1, min(self.batch_size, self.count))
+
+    @property
+    def hypothesis_examples(self) -> int:
+        return max(1, math.ceil(self.count / self.effective_batch_size))
+
 
 @dataclass
 class BackendRecord:
@@ -216,7 +226,7 @@ class BackendRecord:
     link_message: str = ""
     run_status: str = "not_run"
     run_message: str = ""
-    actual: Optional[int] = None
+    actual_values: Optional[list[int]] = None
     validation_problems: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
 
@@ -229,7 +239,7 @@ class BackendRecord:
             "link_message": self.link_message,
             "run_status": self.run_status,
             "run_message": self.run_message,
-            "actual": self.actual,
+            "actual_values": self.actual_values,
             "validation_problems": list(self.validation_problems),
             "artifacts": dict(self.artifacts),
         }
@@ -237,11 +247,14 @@ class BackendRecord:
 
 @dataclass
 class CaseResult:
-    expected: Optional[int]
+    expected_values: Optional[list[int]]
     category: Optional[str] = None
     message: str = ""
     details: dict[str, Any] = field(default_factory=dict)
     backends: dict[str, BackendRecord] = field(default_factory=dict)
+    output_labels: list[str] = field(default_factory=list)
+    timings: dict[str, dict[str, dict[str, float | int]]] = field(default_factory=dict)
+    program_count: int = 1
 
     @property
     def failed(self) -> bool:
@@ -249,10 +262,13 @@ class CaseResult:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "expected": self.expected,
+            "expected_values": self.expected_values,
             "category": self.category,
             "message": self.message,
             "details": self.details,
+            "output_labels": list(self.output_labels),
+            "program_count": self.program_count,
+            "timings": self.timings,
             "backends": {name: record.to_dict() for name, record in self.backends.items()},
         }
 
@@ -262,7 +278,6 @@ def _sha256(text: str) -> str:
 
 
 def _repro_invocation() -> str:
-    """Command prefix using the interpreter that is running this harness."""
     python = shlex.quote(sys.executable) if sys.executable else "python3"
     script = shlex.quote(str(SCRIPT_DIR / "differential.py"))
     return f"{python} {script}"
@@ -277,43 +292,80 @@ def _optional_cli_options(config: Config) -> str:
     return (" " + " ".join(parts)) if parts else ""
 
 
-def _driver_case(expected: Optional[int]) -> benchmark.Case:
-    # check_values() parses one full integer line.  For replay there is no
-    # Python oracle; expected=0 is only a placeholder and its mismatch is
-    # ignored while extracting the actual value.
-    return benchmark.Case(
-        name="differential",
-        description="generated target() result",
-        samples=(benchmark.Sample(label="target", expression="target()"),),
-        expected=(0 if expected is None else expected,),
+def _seed_cli_options(config: Config, feature: str) -> str:
+    options = (
+        f"--only {feature} --count {config.count} --seed {config.seed} "
+        f"--batch-size {config.batch_size} "
+        f"--shrink-search-count {config.shrink_search_count} "
+        f"--max-depth {config.max_depth} --max-variables {config.max_variables} "
+        f"--max-statements {config.max_statements} "
+        f"--max-block-depth {config.max_block_depth}"
     )
+    return options + _optional_cli_options(config)
 
 
-def _parse_stdout(
-    expected: Optional[int],
-    stdout: bytes,
-) -> tuple[Optional[int], list[str]]:
-    text = stdout.decode(errors="replace")
-    values, problems = benchmark.check_values(_driver_case(expected), text)
-    if expected is None:
-        # Only parsing/count problems matter for replay; expected mismatches
-        # are ignored because the reference compilers provide the oracle.
-        if values is not None:
-            return values[0], []
-        return None, problems
-    if values is None:
-        return None, problems
-    return values[0], problems
+def _record_snapshot(returncode: Optional[int], stderr: bytes):
+    class Snapshot:
+        pass
+
+    snapshot = Snapshot()
+    snapshot.returncode = returncode
+    snapshot.stdout = b""
+    snapshot.stderr = stderr
+    return snapshot
+
+
+def _summarize_process(returncode: Optional[int], message: Optional[str], stderr: bytes) -> str:
+    if message is not None:
+        return message
+    return benchmark.failure_text(_record_snapshot(returncode, stderr))
+
+
+def _write_bytes(path: Path, data: bytes | None) -> None:
+    if data is None:
+        data = b""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _run_timed(
+    command: Sequence[str],
+    timeout: float,
+    *,
+    stdout_path: Optional[Path] = None,
+    stderr_path: Optional[Path] = None,
+) -> tuple[Optional[int], Optional[str], bytes, bytes, float]:
+    start = time.perf_counter()
+    try:
+        completed = subprocess.run(
+            list(command),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+        elapsed = time.perf_counter() - start
+        if stdout_path is not None:
+            _write_bytes(stdout_path, completed.stdout)
+        if stderr_path is not None:
+            _write_bytes(stderr_path, completed.stderr)
+        return completed.returncode, None, completed.stdout, completed.stderr, elapsed
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.perf_counter() - start
+        stdout = exc.stdout or b""
+        stderr = exc.stderr or b""
+        if stdout_path is not None:
+            _write_bytes(stdout_path, stdout)
+        if stderr_path is not None:
+            _write_bytes(stderr_path, stderr)
+        return None, f"timed out after {timeout} s", stdout, stderr, elapsed
 
 
 def _compile_commands(
     config: Config,
     source_path: Path,
-    source_text: str,
 ) -> dict[str, list[str]]:
     commands: dict[str, list[str]] = {
         "ttc": [str(config.ttc), "-S", str(source_path)],
-        "unfolded": [str(config.test_emit_expr), source_text],
         "gcc": [
             str(config.gcc),
             "-std=c11",
@@ -340,65 +392,39 @@ def _compile_commands(
     return commands
 
 
-def _classify_values(
-    expected: int,
-    records: dict[str, BackendRecord],
-) -> tuple[Optional[str], str, dict[str, Any]]:
-    """Compare full return values against expected and reference compilers."""
-    actual = {name: record.actual for name, record in records.items()}
-    reference_values = [
-        actual[name] for name in REFERENCE_BACKENDS
-        if name in actual and actual[name] is not None
-    ]
-
-    if len(reference_values) >= 2 and len(set(reference_values)) > 1:
-        return (
-            REFERENCE_DISAGREEMENT,
-            f"GCC/Clang disagree: gcc={actual.get('gcc')}, clang={actual.get('clang')}",
-            {"expected": expected, "actual": actual},
-        )
-
-    if any(value is None for value in actual.values()):
-        return (
-            RESULT_MISMATCH,
-            "missing or malformed program output: "
-            + ", ".join(f"{name}={value}" for name, value in actual.items()),
-            {"expected": expected, "actual": actual},
-        )
-
-    if reference_values:
-        reference = reference_values[0]
-        if reference != expected:
-            return (
-                GENERATOR_ERROR,
-                f"reference compilers returned {reference}, generator expected {expected}",
-                {"expected": expected, "actual": actual},
-            )
-        bad_ttc = {
-            name: actual[name] for name in TTC_BACKENDS
-            if name in actual and actual[name] != expected
-        }
-        if bad_ttc:
-            return (
-                RESULT_MISMATCH,
-                "TTC result differs from expected/reference: "
-                + ", ".join(f"{name}={value}" for name, value in bad_ttc.items()),
-                {"expected": expected, "actual": actual},
-            )
-        return None, "", {"expected": expected, "actual": actual}
-
-    return (
-        GENERATOR_ERROR,
-        "no reference compiler output available",
-        {"expected": expected, "actual": actual},
+def _driver_case(expected_values: Sequence[int]) -> benchmark.Case:
+    return benchmark.Case(
+        name="differential",
+        description="generated target() results",
+        samples=tuple(
+            benchmark.Sample(label=f"output {index}", expression="target()")
+            for index in range(len(expected_values))
+        ),
+        expected=tuple(expected_values),
     )
+
+
+def _parse_stdout(
+    expected_values: Optional[Sequence[int]],
+    output_count: int,
+    stdout: bytes,
+) -> tuple[Optional[list[int]], list[str]]:
+    text = stdout.decode(errors="replace")
+    if expected_values is None:
+        placeholder = [0] * output_count
+        values, problems = benchmark.check_values(_driver_case(placeholder), text)
+        if values is not None:
+            return list(values), []
+        return None, problems
+    values, problems = benchmark.check_values(_driver_case(expected_values), text)
+    if values is None:
+        return None, problems
+    return list(values), problems
 
 
 def _classify_stage_failures(
     records: dict[str, BackendRecord],
 ) -> tuple[Optional[str], str, dict[str, Any]]:
-    """Return the first stage-level failure in compile, link, run order."""
-    details: dict[str, Any] = {}
     for stage in ("compile", "link", "run"):
         for name, record in records.items():
             status = getattr(record, f"{stage}_status")
@@ -417,11 +443,69 @@ def _classify_stage_failures(
                 if stage == "link":
                     return ASSEMBLE_OR_LINK_FAILURE, f"{name} link failed: {message}", details
                 return RUN_FAILURE, f"{name} program failed: {message}", details
-    return None, "", details
+    return None, "", {}
+
+
+def _classify_values(
+    expected_values: Sequence[int],
+    records: dict[str, BackendRecord],
+) -> tuple[Optional[str], str, dict[str, Any]]:
+    actual = {name: record.actual_values for name, record in records.items()}
+    reference_values = [
+        actual[name] for name in REFERENCE_BACKENDS
+        if name in actual and actual[name] is not None
+    ]
+
+    if len(reference_values) >= 2 and len(
+        {tuple(values) for values in reference_values}
+    ) > 1:
+        return (
+            REFERENCE_DISAGREEMENT,
+            f"GCC/Clang disagree: gcc={actual['gcc']}, clang={actual['clang']}",
+            {"expected_values": list(expected_values), "actual_values": actual},
+        )
+
+    if any(value is None for value in actual.values()):
+        return (
+            RESULT_MISMATCH,
+            "missing or malformed program output: "
+            + ", ".join(f"{name}={value}" for name, value in actual.items()),
+            {"expected_values": list(expected_values), "actual_values": actual},
+        )
+
+    if reference_values:
+        reference = list(reference_values[0])
+        if reference != list(expected_values):
+            return (
+                GENERATOR_ERROR,
+                f"reference compilers returned {reference}, generator expected {list(expected_values)}",
+                {"expected_values": list(expected_values), "actual_values": actual},
+            )
+        bad_ttc = {
+            name: actual[name] for name in TTC_BACKENDS
+            if name in actual and actual[name] != list(expected_values)
+        }
+        if bad_ttc:
+            return (
+                RESULT_MISMATCH,
+                "TTC result differs from expected/reference: "
+                + ", ".join(f"{name}={value}" for name, value in bad_ttc.items()),
+                {"expected_values": list(expected_values), "actual_values": actual},
+            )
+        return None, "", {
+            "expected_values": list(expected_values),
+            "actual_values": actual,
+        }
+
+    return (
+        GENERATOR_ERROR,
+        "no reference compiler output available",
+        {"expected_values": list(expected_values), "actual_values": actual},
+    )
 
 
 def _classify_case(
-    expected: Optional[int],
+    expected_values: Optional[Sequence[int]],
     records: dict[str, BackendRecord],
     *,
     replay: bool = False,
@@ -430,155 +514,258 @@ def _classify_case(
     if category is not None:
         return category, message, details
 
-    if replay or expected is None:
-        actual = {name: record.actual for name, record in records.items()}
-        reference_values = [
+    if replay or expected_values is None:
+        actual = {name: record.actual_values for name, record in records.items()}
+        references = [
             actual[name] for name in REFERENCE_BACKENDS
             if name in actual and actual[name] is not None
         ]
-        if len(reference_values) >= 2 and len(set(reference_values)) > 1:
+        if len(references) >= 2 and len(
+            {tuple(values) for values in references}
+        ) > 1:
             return (
                 REFERENCE_DISAGREEMENT,
                 f"GCC/Clang disagree: gcc={actual.get('gcc')}, clang={actual.get('clang')}",
-                {"actual": actual},
+                {"actual_values": actual},
             )
-        if not reference_values:
+        if not references:
             return (
                 RESULT_MISMATCH,
                 "no reference compiler output available",
-                {"actual": actual},
+                {"actual_values": actual},
             )
-        reference = reference_values[0]
-        bad = {
-            name: actual[name] for name in TTC_BACKENDS
-            if name in actual and actual[name] != reference
-        }
-        if any(actual.get(name) is None for name in TTC_BACKENDS if name in actual) or bad:
+        reference = list(references[0])
+        ttc = {name: actual[name] for name in TTC_BACKENDS if name in actual}
+        if any(value != reference for value in ttc.values()):
             return (
                 RESULT_MISMATCH,
-                f"TTC result differs from reference {reference}: " + ", ".join(
-                    f"{name}={actual.get(name)}" for name in TTC_BACKENDS if name in actual
-                ),
-                {"reference": reference, "actual": actual},
+                f"TTC result differs from reference {reference}: "
+                + ", ".join(f"{name}={value}" for name, value in ttc.items()),
+                {"reference_values": reference, "actual_values": actual},
             )
-        return None, "", {"reference": reference, "actual": actual}
+        return None, "", {"reference_values": reference, "actual_values": actual}
 
-    return _classify_values(expected, records)
-
-
-def _write_bytes(path: Path, data: bytes | None) -> None:
-    if data is None:
-        data = b""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    return _classify_values(expected_values, records)
 
 
-def _run_process(
-    command: Sequence[str],
-    timeout: float,
-    *,
-    stdout_path: Optional[Path] = None,
-    stderr_path: Optional[Path] = None,
-) -> tuple[Optional[int], Optional[str], bytes, bytes]:
-    """Run a subprocess, saving stdout/stderr to files as well as memory."""
-    try:
-        completed = subprocess.run(
-            list(command),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-        )
-        stdout = completed.stdout
-        stderr = completed.stderr
-        if stdout_path is not None:
-            _write_bytes(stdout_path, stdout)
-        if stderr_path is not None:
-            _write_bytes(stderr_path, stderr)
-        return completed.returncode, None, stdout, stderr
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout or b""
-        stderr = exc.stderr or b""
-        if stdout_path is not None:
-            _write_bytes(stdout_path, stdout)
-        if stderr_path is not None:
-            _write_bytes(stderr_path, stderr)
-        return None, f"timed out after {timeout} s", stdout, stderr
+def _expected_for_programs(
+    programs: Sequence[Program],
+) -> tuple[list[list[int]], list[int]]:
+    per_program: list[list[int]] = []
+    flat: list[int] = []
+    for program in programs:
+        values = list(eval_program_values(program))
+        per_program.append(values)
+        flat.extend(values)
+    return per_program, flat
 
 
-class _ProcessSnapshot:
-    def __init__(self, returncode: Optional[int], stderr: bytes) -> None:
-        self.returncode = returncode
-        self.stdout = b""
-        self.stderr = stderr
+def _function_signature(program: Program, name: str) -> str:
+    if program.params:
+        params = ", ".join(f"int {param}" for param in program.params)
+    else:
+        params = "void"
+    return f"int {name}({params});"
 
 
-def _summarize_process(returncode: Optional[int], message: Optional[str], stderr: bytes) -> str:
-    if message is not None:
-        return message
-    # Reuse benchmark.py's formatting (and its truncation rule) so failure
-    # messages look the same as in the benchmark/CLI diagnostics.
-    return benchmark.failure_text(_ProcessSnapshot(returncode, stderr))
+def _build_driver(
+    programs: Sequence[Program],
+    names: Sequence[str],
+) -> tuple[str, list[str]]:
+    declarations: list[str] = []
+    calls: list[str] = []
+    labels: list[str] = []
+    for program, name in zip(programs, names):
+        declarations.append(_function_signature(program, name))
+        arg_sets = program_arg_sets(program)
+        for index, args in enumerate(arg_sets):
+            call_args = ", ".join(str(value) for value in args)
+            calls.append(f'    printf("%d\\n", {name}({call_args}));')
+            labels.append(name if len(arg_sets) == 1 else f"{name}[arg{index}]")
+    driver = (
+        "#include <stdio.h>\n\n"
+        + "\n".join(declarations)
+        + "\n\nint main(void) {\n"
+        + "\n".join(calls)
+        + "\n    return 0;\n}\n"
+    )
+    return driver, labels
 
 
-def _execute_detailed_source(
+def _driver_for_signature(arity: int) -> tuple[str, list[str]]:
+    arg_sets = ((),) if arity == 0 else arg_sets_for_arity(arity)
+    lines = ["#include <stdio.h>", ""]
+    lines.append("int target(void);" if arity == 0 else
+                 "int target(" + ", ".join("int" for _ in range(arity)) + ");")
+    lines.append("")
+    lines.append("int main(void) {")
+    labels: list[str] = []
+    for index, args in enumerate(arg_sets):
+        call_args = ", ".join(str(value) for value in args)
+        lines.append(f'    printf("%d\\n", target({call_args}));')
+        labels.append("target" if len(arg_sets) == 1 else f"target[arg{index}]")
+    lines.extend(("    return 0;", "}"))
+    return "\n".join(lines) + "\n", labels
+
+
+def _strip_gnu_stack(text: str) -> str:
+    return "".join(
+        line for line in text.splitlines(keepends=True)
+        if ".note.GNU-stack" not in line
+    )
+
+
+def _combine_unfolded_assembly(parts: Sequence[bytes]) -> bytes:
+    if not parts:
+        return b""
+    if len(parts) == 1:
+        return parts[0]
+    texts: list[str] = []
+    for index, part in enumerate(parts):
+        text = _strip_gnu_stack(part.decode(errors="replace"))
+        if index:
+            kept = []
+            for line in text.splitlines(keepends=True):
+                stripped = line.strip()
+                if stripped in (".intel_syntax noprefix", ".text"):
+                    continue
+                kept.append(line)
+            text = "".join(kept)
+        texts.append(text)
+    return ("".join(texts) + '.section .note.GNU-stack,"",@progbits\n').encode()
+
+
+def _execute_source(
     source_text: str,
-    folder: Path,
+    driver_text: str,
+    fold_inputs: Sequence[str],
+    expected_values: Optional[Sequence[int]],
+    output_count: int,
     config: Config,
-    expected: Optional[int],
-) -> dict[str, BackendRecord]:
-    """Execute compile/link/run for all backends and retain all artifacts."""
+    folder: Path,
+    *,
+    keep_artifacts: bool,
+    output_labels: Sequence[str] = (),
+) -> CaseResult:
+    """Compile/link/run one translation unit through all available backends."""
     folder.mkdir(parents=True, exist_ok=True)
     source_path = folder / "source.c"
+    driver_path = folder / "driver.c"
     source_path.write_text(source_text, encoding="utf-8")
-    (folder / "driver.c").write_text(DRIVER_SOURCE, encoding="utf-8")
+    driver_path.write_text(driver_text, encoding="utf-8")
 
     records: dict[str, BackendRecord] = {}
-    commands = _compile_commands(config, source_path, source_text)
+    timings: dict[str, dict[str, dict[str, float | int]]] = {}
+    commands = _compile_commands(config, source_path)
 
     for backend in config.available_backends:
         record = BackendRecord(backend=backend)
-        record.artifacts["source"] = str(source_path)
-        if backend == "clang" and config.clang is None:
-            record.compile_status = "skipped"
-            records[backend] = record
-            continue
-
-        commands_for_backend = commands[backend]
-        compile_stdout = folder / f"{backend}.compile.stdout"
-        compile_stderr = folder / f"{backend}.compile.stderr"
-        returncode, timeout_message, stdout, stderr = _run_process(
-            commands_for_backend,
-            benchmark.COMPILE_TIMEOUT,
-            stdout_path=compile_stdout,
-            stderr_path=compile_stderr,
-        )
-        record.compile_message = _summarize_process(returncode, timeout_message, stderr)
-        if timeout_message is not None:
-            record.compile_status = "timeout"
-            records[backend] = record
-            continue
-        if returncode != 0:
-            record.compile_status = "failed"
-            records[backend] = record
-            continue
-
-        record.compile_status = "ok"
-        record.artifacts["compile_stdout"] = str(compile_stdout)
-        record.artifacts["compile_stderr"] = str(compile_stderr)
         asm_path = folder / f"{backend}.s"
-        asm_path.write_bytes(stdout)
-        record.artifacts["assembly"] = str(asm_path)
+        compile_stdout_path = folder / f"{backend}.compile.stdout"
+        compile_stderr_path = folder / f"{backend}.compile.stderr"
+        compile_timing: dict[str, float | int] = {"seconds": 0.0, "calls": 0}
+
+        if backend == "unfolded":
+            parts: list[bytes] = []
+            stderr_parts: list[bytes] = []
+            failed = False
+            for index, fold_source in enumerate(fold_inputs):
+                stdout_target = (
+                    compile_stdout_path
+                    if keep_artifacts and len(fold_inputs) == 1 else None
+                )
+                stderr_target = (
+                    compile_stderr_path
+                    if keep_artifacts and len(fold_inputs) == 1 else None
+                )
+                returncode, timeout_message, stdout, stderr, elapsed = _run_timed(
+                    [str(config.test_emit_expr), fold_source],
+                    benchmark.COMPILE_TIMEOUT,
+                    stdout_path=stdout_target,
+                    stderr_path=stderr_target,
+                )
+                compile_timing["seconds"] += elapsed
+                compile_timing["calls"] += 1
+                stderr_parts.append(stderr)
+                if keep_artifacts and len(fold_inputs) > 1:
+                    _write_bytes(folder / f"unfolded.function.{index}.s", stdout)
+                    _write_bytes(folder / f"unfolded.function.{index}.stderr", stderr)
+                if timeout_message is not None:
+                    record.compile_status = "timeout"
+                    record.compile_message = (
+                        f"function {index}: {timeout_message}")
+                    failed = True
+                    break
+                if returncode != 0:
+                    record.compile_status = "failed"
+                    record.compile_message = (
+                        f"function {index}: "
+                        + _summarize_process(returncode, None, stderr))
+                    failed = True
+                    break
+                parts.append(stdout)
+            timings[backend] = {"compile": compile_timing}
+            if failed:
+                if keep_artifacts:
+                    _write_bytes(
+                        compile_stdout_path,
+                        b"".join(parts) if parts else b"")
+                    _write_bytes(compile_stderr_path, b"".join(stderr_parts))
+                records[backend] = record
+                continue
+
+            record.compile_status = "ok"
+            assembly = _combine_unfolded_assembly(parts)
+            asm_path.write_bytes(assembly)
+            if keep_artifacts:
+                _write_bytes(compile_stdout_path, assembly)
+                _write_bytes(compile_stderr_path, b"".join(stderr_parts))
+                record.artifacts["compile_stdout"] = str(compile_stdout_path)
+                record.artifacts["compile_stderr"] = str(compile_stderr_path)
+        else:
+            command = commands[backend]
+            returncode, timeout_message, stdout, stderr, elapsed = _run_timed(
+                command,
+                benchmark.COMPILE_TIMEOUT,
+                stdout_path=compile_stdout_path if keep_artifacts else None,
+                stderr_path=compile_stderr_path if keep_artifacts else None,
+            )
+            compile_timing["seconds"] = elapsed
+            compile_timing["calls"] = 1
+            timings[backend] = {"compile": compile_timing}
+            record.compile_message = _summarize_process(
+                returncode, timeout_message, stderr)
+            if timeout_message is not None:
+                record.compile_status = "timeout"
+                records[backend] = record
+                continue
+            if returncode != 0:
+                record.compile_status = "failed"
+                records[backend] = record
+                continue
+            record.compile_status = "ok"
+            asm_path.write_bytes(stdout)
+            if keep_artifacts:
+                record.artifacts["compile_stdout"] = str(compile_stdout_path)
+                record.artifacts["compile_stderr"] = str(compile_stderr_path)
+
+        if keep_artifacts:
+            record.artifacts["source"] = str(source_path)
+            record.artifacts["driver"] = str(driver_path)
+            record.artifacts["assembly"] = str(asm_path)
 
         executable = folder / f"{backend}.exe"
-        link_stdout = folder / f"{backend}.link.stdout"
-        link_stderr = folder / f"{backend}.link.stderr"
-        returncode, timeout_message, _, stderr = _run_process(
-            [str(config.gcc), str(folder / "driver.c"), str(asm_path), "-o", str(executable)],
+        link_stdout_path = folder / f"{backend}.link.stdout"
+        link_stderr_path = folder / f"{backend}.link.stderr"
+        returncode, timeout_message, _, stderr, elapsed = _run_timed(
+            [str(config.gcc), str(driver_path), str(asm_path), "-o", str(executable)],
             benchmark.LINK_TIMEOUT,
-            stdout_path=link_stdout,
-            stderr_path=link_stderr,
+            stdout_path=link_stdout_path if keep_artifacts else None,
+            stderr_path=link_stderr_path if keep_artifacts else None,
         )
-        record.link_message = _summarize_process(returncode, timeout_message, stderr)
+        timings[backend]["link"] = {"seconds": elapsed, "calls": 1}
+        record.link_message = _summarize_process(
+            returncode, timeout_message, stderr)
         if timeout_message is not None:
             record.link_status = "timeout"
             records[backend] = record
@@ -587,20 +774,22 @@ def _execute_detailed_source(
             record.link_status = "failed"
             records[backend] = record
             continue
-
         record.link_status = "ok"
-        record.artifacts["link_stdout"] = str(link_stdout)
-        record.artifacts["link_stderr"] = str(link_stderr)
+        if keep_artifacts:
+            record.artifacts["link_stdout"] = str(link_stdout_path)
+            record.artifacts["link_stderr"] = str(link_stderr_path)
 
-        run_stdout = folder / f"{backend}.run.stdout"
-        run_stderr = folder / f"{backend}.run.stderr"
-        returncode, timeout_message, stdout, stderr = _run_process(
+        run_stdout_path = folder / f"{backend}.run.stdout"
+        run_stderr_path = folder / f"{backend}.run.stderr"
+        returncode, timeout_message, stdout, stderr, elapsed = _run_timed(
             [str(executable)],
             benchmark.RUN_TIMEOUT,
-            stdout_path=run_stdout,
-            stderr_path=run_stderr,
+            stdout_path=run_stdout_path if keep_artifacts else None,
+            stderr_path=run_stderr_path if keep_artifacts else None,
         )
-        record.run_message = _summarize_process(returncode, timeout_message, stderr)
+        timings[backend]["run"] = {"seconds": elapsed, "calls": 1}
+        record.run_message = _summarize_process(
+            returncode, timeout_message, stderr)
         if timeout_message is not None:
             record.run_status = "timeout"
             records[backend] = record
@@ -609,134 +798,105 @@ def _execute_detailed_source(
             record.run_status = "failed"
             records[backend] = record
             continue
-
         record.run_status = "ok"
-        record.artifacts["run_stdout"] = str(run_stdout)
-        record.artifacts["run_stderr"] = str(run_stderr)
-        actual, problems = _parse_stdout(expected, stdout)
-        record.actual = actual
+        if keep_artifacts:
+            record.artifacts["run_stdout"] = str(run_stdout_path)
+            record.artifacts["run_stderr"] = str(run_stderr_path)
+        actual, problems = _parse_stdout(
+            expected_values, output_count, stdout)
+        record.actual_values = actual
         record.validation_problems = problems
         records[backend] = record
 
-    return records
+    category, message, details = _classify_case(
+        expected_values, records, replay=expected_values is None)
+    return CaseResult(
+        expected_values=(
+            list(expected_values) if expected_values is not None else None),
+        category=category,
+        message=message,
+        details=details,
+        backends=records,
+        output_labels=list(output_labels),
+        timings=timings,
+    )
 
 
-def evaluate_detailed(
-    program: Program,
+def execute_programs(
+    programs: Sequence[Program],
     folder: Path,
     config: Config,
     *,
-    expected: Optional[int],
+    keep_artifacts: bool = False,
 ) -> CaseResult:
-    """Run all backends, keeping every assembly/stdio artifact in ``folder``."""
-    source_text = render_program(program)
-    records = _execute_detailed_source(source_text, folder, config, expected)
-
-    category, message, details = _classify_case(
-        expected, records, replay=expected is None)
-
-    result = CaseResult(
-        expected=expected,
-        category=category,
-        message=message,
-        details=details,
-        backends=records,
+    if not programs:
+        raise ValueError("at least one program is required")
+    names = ["target"] if len(programs) == 1 else [
+        f"target_{index}" for index in range(len(programs))
+    ]
+    source_text = "".join(
+        render_program(program, name) for program, name in zip(programs, names)
     )
-    (folder / "metadata.json").write_text(
-        json.dumps(
-            {
-                "source_sha256": _sha256(source_text),
-                "expected": expected,
-                "category": category,
-                "message": message,
-                "result": result.to_dict(),
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
+    driver_text, labels = _build_driver(programs, names)
+    _expected_per_program, expected_flat = _expected_for_programs(programs)
+    fold_inputs = [
+        render_program(program, name) for program, name in zip(programs, names)
+    ]
+    result = _execute_source(
+        source_text,
+        driver_text,
+        fold_inputs,
+        expected_flat,
+        len(expected_flat),
+        config,
+        folder,
+        keep_artifacts=keep_artifacts,
+        output_labels=labels,
     )
+    result.program_count = len(programs)
     return result
 
 
-def evaluate_lightweight(
-    program: Program,
+def _parse_target_arity(source_text: str) -> int:
+    match = re.search(r"\bint\s+target\s*\(([^)]*)\)", source_text)
+    if not match:
+        raise ValueError("replay source must define int target(...)")
+    params = match.group(1).strip()
+    if params in ("", "void"):
+        return 0
+    parts = [part.strip() for part in params.split(",")]
+    if not 1 <= len(parts) <= 6:
+        raise ValueError("target may have at most 6 int parameters")
+    return len(parts)
+
+
+def _evaluate_replay_source(
+    source_text: str,
     folder: Path,
     config: Config,
-    expected: int,
 ) -> CaseResult:
-    """Fast path for Hypothesis: reuse benchmark compile/link/run helpers.
-
-    This writes only temporary files under ``folder``; stdout/stderr are not
-    retained for passing cases.  Failure artifacts are regenerated by
-    evaluate_detailed() using the minimized source.
-    """
-    source_text = render_program(program)
-    folder.mkdir(parents=True, exist_ok=True)
-    source_path = folder / "source.c"
-    source_path.write_text(source_text, encoding="utf-8")
-    (folder / "driver.c").write_text(DRIVER_SOURCE, encoding="utf-8")
-
-    commands = _compile_commands(config, source_path, source_text)
-    _elapsed, compile_errors = benchmark.time_compiles(folder, commands, repeats=0)
-    records: dict[str, BackendRecord] = {}
-
-    for backend in config.available_backends:
-        record = BackendRecord(backend=backend)
-        if backend in compile_errors:
-            error = compile_errors[backend]
-            is_timeout = error.startswith("timed out after")
-            record.compile_status = "timeout" if is_timeout else "failed"
-            record.compile_message = error
-            records[backend] = record
-            continue
-
-        record.compile_status = "ok"
-        values, problems = benchmark.check_assembly(
-            folder, backend, config.gcc, _driver_case(expected))
-        stage_problem = False
-        for problem in problems:
-            if problem.startswith("link timed out"):
-                record.link_status = "timeout"
-                record.link_message = problem
-                stage_problem = True
-            elif problem.startswith("link failed"):
-                record.link_status = "failed"
-                record.link_message = problem
-                stage_problem = True
-            elif problem.startswith("program timed out"):
-                record.link_status = "ok"
-                record.run_status = "timeout"
-                record.run_message = problem
-                stage_problem = True
-            elif problem.startswith("program failed"):
-                record.link_status = "ok"
-                record.run_status = "failed"
-                record.run_message = problem
-                stage_problem = True
-        if not stage_problem:
-            record.link_status = "ok"
-            record.run_status = "ok"
-        if values is not None:
-            record.actual = values[0] if values else None
-        record.validation_problems = [
-            problem for problem in problems
-            if not (
-                problem.startswith("link ")
-                or problem.startswith("program ")
-            )
-        ]
-        records[backend] = record
-
-    category, message, details = _classify_case(expected, records)
-    return CaseResult(
-        expected=expected,
-        category=category,
-        message=message,
-        details=details,
-        backends=records,
+    arity = _parse_target_arity(source_text)
+    driver_text, labels = _driver_for_signature(arity)
+    output_count = len(labels)
+    result = _execute_source(
+        source_text,
+        driver_text,
+        [source_text],
+        None,
+        output_count,
+        config,
+        folder,
+        keep_artifacts=True,
+        output_labels=labels,
     )
+    _write_json(folder / "metadata.json", {
+        "source_sha256": _sha256(source_text),
+        "expected_values": None,
+        "category": result.category,
+        "message": result.message,
+        "result": result.to_dict(),
+    })
+    return result
 
 
 @dataclass
@@ -744,6 +904,7 @@ class RunState:
     feature: str
     config: Config
     run_dir: Path
+    coverage: CoverageAccumulator
     case_counter: int = 0
     executed: int = 0
     passed: int = 0
@@ -777,47 +938,135 @@ def _program_strategy(feature: str, config: Config):
             max_statements=config.max_statements,
             max_block_depth=config.max_block_depth,
         )
+    if feature == "dependency":
+        return dependency_program_strategy(
+            max_depth=config.max_depth,
+            max_variables=config.max_variables,
+            max_statements=config.max_statements,
+            max_block_depth=config.max_block_depth,
+        )
+    if feature == "scope":
+        return scope_program_strategy(
+            max_depth=config.max_depth,
+            max_variables=config.max_variables,
+            max_statements=config.max_statements,
+            max_block_depth=config.max_block_depth,
+        )
+    if feature == "params":
+        return params_program_strategy(
+            max_depth=config.max_depth,
+            max_variables=config.max_variables,
+            max_statements=config.max_statements,
+            max_block_depth=config.max_block_depth,
+        )
     raise ValueError(f"unknown feature {feature!r}")
 
 
-def _run_one_hypothesis_example(
+def _digest_entry(
     program: Program,
+    expected_values: Sequence[int],
+    index: int,
+) -> dict[str, Any]:
+    expected: Any = (
+        expected_values[0] if len(expected_values) == 1 else list(expected_values)
+    )
+    return {
+        "index": index,
+        "source_sha256": _sha256(render_program(program)),
+        "expected": expected,
+    }
+
+
+def _test_batch(
+    programs: Sequence[Program],
     config: Config,
     state: RunState,
-) -> None:
-    source_text = render_program(program)
-    state.executed += 1
-    try:
-        expected = eval_program(program)
-    except (UnsafeOperation, ValueError, TypeError) as exc:
-        message = f"generator/evaluator error: {exc}"
-        state.record_first_failure(program, GENERATOR_ERROR, message, {})
-        raise GeneratorFailure(message, program=program, details={}) from exc
-
+) -> CaseResult:
     state.case_counter += 1
     folder = state.run_dir / "cases" / f"hyp-{state.case_counter}"
     try:
-        result = evaluate_lightweight(program, folder, config, expected)
-    except Exception as exc:  # noqa: BLE001 - classify unexpected runner errors
-        message = f"runner error: {type(exc).__name__}: {exc}"
-        state.record_first_failure(program, GENERATOR_ERROR, message, {})
-        raise GeneratorFailure(message, program=program, details={}) from exc
+        return execute_programs(
+            programs, folder, config, keep_artifacts=False)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
-    if result.failed:
-        assert result.category is not None
-        state.record_first_failure(
-            program, result.category, result.message, result.to_dict())
-        cls = FAILURE_CLASSES.get(result.category, DifferentialFailure)
-        raise cls(result.message, program=program, details=result.to_dict())
 
-    state.passed += 1
-    state.case_digests.append({
-        "index": state.passed,
-        "source_sha256": _sha256(source_text),
-        "expected": expected,
-    })
+def _isolate_batch_failures(
+    programs: Sequence[Program],
+    config: Config,
+    state: RunState,
+    parent_result: CaseResult,
+) -> list[tuple[Program, CaseResult]]:
+    if len(programs) == 1:
+        return [(programs[0], parent_result)]
+    middle = len(programs) // 2
+    failures: list[tuple[Program, CaseResult]] = []
+    for subset in (programs[:middle], programs[middle:]):
+        if not subset:
+            continue
+        result = _test_batch(subset, config, state)
+        if not result.failed:
+            continue
+        if len(subset) == 1:
+            failures.append((subset[0], result))
+        else:
+            failures.extend(_isolate_batch_failures(
+                subset, config, state, result))
+    if not failures:
+        # Defensive fallback for batch-only failures: check each function.
+        for program in programs:
+            result = _test_batch([program], config, state)
+            if result.failed:
+                failures.append((program, result))
+    return failures
+
+
+def _run_one_hypothesis_batch(
+    programs: Sequence[Program],
+    config: Config,
+    state: RunState,
+) -> None:
+    state.coverage.record_batch()
+    expected_per_program: list[list[int]] = []
+    for program in programs:
+        try:
+            expected_per_program.append(list(eval_program_values(program)))
+        except (UnsafeOperation, ValueError, TypeError) as exc:
+            message = f"generator/evaluator error: {exc}"
+            state.record_first_failure(program, GENERATOR_ERROR, message, {})
+            raise GeneratorFailure(message, program=program, details={}) from exc
+
+    state.executed += len(programs)
+    try:
+        result = _test_batch(programs, config, state)
+    except Exception as exc:  # noqa: BLE001
+        message = f"runner error: {type(exc).__name__}: {exc}"
+        state.record_first_failure(programs[0], GENERATOR_ERROR, message, {})
+        raise GeneratorFailure(message, program=programs[0], details={}) from exc
+    state.coverage.add_timings(result.timings)
+
+    if not result.failed:
+        state.passed += len(programs)
+        for program, values in zip(programs, expected_per_program):
+            state.coverage.record(program, tuple(values), passed=True)
+            state.case_digests.append(_digest_entry(
+                program, values, len(state.case_digests) + 1))
+        return
+
+    for program, values in zip(programs, expected_per_program):
+        state.coverage.record(program, tuple(values), passed=False)
+
+    failures = _isolate_batch_failures(programs, config, state, result)
+    if not failures:
+        # The batch failed as a whole though every function passed alone.
+        # Keep the batch result as a last-resort failure report.
+        failures = [(programs[0], result)]
+    program, singleton = failures[0]
+    category = singleton.category or GENERATOR_ERROR
+    state.record_first_failure(
+        program, category, singleton.message, singleton.to_dict())
+    cls = FAILURE_CLASSES.get(category, DifferentialFailure)
+    raise cls(singleton.message, program=program, details=singleton.to_dict())
 
 
 def _flatten_exceptions(exc: BaseException) -> list[BaseException]:
@@ -848,10 +1097,17 @@ def _save_detailed_case(
     program: Program,
     folder: Path,
     config: Config,
-    *,
-    expected: int,
 ) -> CaseResult:
-    return evaluate_detailed(program, folder, config, expected=expected)
+    result = execute_programs(
+        [program], folder, config, keep_artifacts=True)
+    _write_json(folder / "metadata.json", {
+        "source_sha256": _sha256(render_program(program)),
+        "expected_values": result.expected_values,
+        "category": result.category,
+        "message": result.message,
+        "result": result.to_dict(),
+    })
+    return result
 
 
 def _save_hypothesis_failure(
@@ -865,7 +1121,6 @@ def _save_hypothesis_failure(
         if isinstance(leaf, DifferentialFailure)
     ]
     if not leaves:
-        # Hypothesis internal/health-check failure: save a synthetic report.
         leaves = [GeneratorFailure(f"{type(exc).__name__}: {exc}")]
 
     failure_id = f"{state.feature}-{_sha256(str(exc))[:10]}"
@@ -877,20 +1132,17 @@ def _save_hypothesis_failure(
     original_result: Optional[CaseResult] = None
     if original_program is not None:
         try:
-            expected = eval_program(original_program)
             original_result = _save_detailed_case(
-                original_program, original_folder, config, expected=expected)
+                original_program, original_folder, config)
         except Exception as exc2:  # noqa: BLE001
             original_result = CaseResult(
-                expected=None,
+                expected_values=None,
                 category=GENERATOR_ERROR,
                 message=f"could not re-run original failure: {exc2}",
-                backends={},
             )
             original_folder.mkdir(parents=True, exist_ok=True)
-            if original_program is not None:
-                (original_folder / "source.c").write_text(
-                    render_program(original_program), encoding="utf-8")
+            (original_folder / "source.c").write_text(
+                render_program(original_program), encoding="utf-8")
 
     failure_entries: list[dict[str, Any]] = []
     seen_sources: set[tuple[str, str]] = set()
@@ -906,15 +1158,13 @@ def _save_hypothesis_failure(
                 continue
             seen_sources.add(key)
             try:
-                expected = eval_program(program)
                 shrunk_result = _save_detailed_case(
-                    program, shrunk_folder, config, expected=expected)
+                    program, shrunk_folder, config)
             except Exception as exc2:  # noqa: BLE001
                 shrunk_result = CaseResult(
-                    expected=None,
+                    expected_values=None,
                     category=GENERATOR_ERROR,
                     message=f"could not re-run shrunk failure: {exc2}",
-                    backends={},
                 )
                 shrunk_folder.mkdir(parents=True, exist_ok=True)
                 (shrunk_folder / "source.c").write_text(source, encoding="utf-8")
@@ -936,11 +1186,7 @@ def _save_hypothesis_failure(
         )
         seed_command = (
             f"{_repro_invocation()} {shlex.quote(str(config.ttc))} "
-            f"--only {state.feature} --count {config.count} --seed {config.seed} "
-            f"--max-depth {config.max_depth} --max-variables {config.max_variables} "
-            f"--max-statements {config.max_statements} "
-            f"--max-block-depth {config.max_block_depth}"
-            f"{_optional_cli_options(config)}"
+            f"{_seed_cli_options(config, state.feature)}"
         )
 
         failure_entries.append({
@@ -949,6 +1195,8 @@ def _save_hypothesis_failure(
             "message": effective_message,
             "seed": config.seed,
             "count": config.count,
+            "batch_size": config.batch_size,
+            "shrink_search_count": config.shrink_search_count,
             "original_source": _relative(original_source_path, state.run_dir),
             "shrunk_source": _relative(shrunk_source_path, state.run_dir),
             "artifacts": _relative(failure_root, state.run_dir),
@@ -969,6 +1217,9 @@ def _save_hypothesis_failure(
         "feature": state.feature,
         "seed": config.seed,
         "count": config.count,
+        "batch_size": config.batch_size,
+        "shrink_search_count": config.shrink_search_count,
+        "effective_batch_size": config.effective_batch_size,
         "max_depth": config.max_depth,
         "max_variables": config.max_variables,
         "max_statements": config.max_statements,
@@ -988,35 +1239,66 @@ def _run_hypothesis_feature(
     feature: str,
     run_dir: Path,
     command: Sequence[str],
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    state = RunState(feature=feature, config=config, run_dir=run_dir)
+) -> tuple[dict[str, Any], list[dict[str, Any]], CoverageAccumulator]:
+    state = RunState(
+        feature=feature,
+        config=config,
+        run_dir=run_dir,
+        coverage=CoverageAccumulator(feature),
+    )
     strategy = _program_strategy(feature, config)
+    batch_size = config.effective_batch_size
+    batch_strategy = st.lists(
+        strategy,
+        min_size=batch_size,
+        max_size=batch_size,
+        unique_by=lambda program: render_program(program),
+    )
+    phases = (
+        [Phase.explicit, Phase.reuse, Phase.generate]
+        if batch_size > 1
+        else [Phase.explicit, Phase.reuse, Phase.generate, Phase.shrink]
+    )
 
     @seed(config.seed)
     @settings(
-        max_examples=config.count,
+        max_examples=config.hypothesis_examples,
         database=None,
         deadline=None,
         verbosity=Verbosity.quiet,
         suppress_health_check=[
             HealthCheck.too_slow,
             HealthCheck.filter_too_much,
+            HealthCheck.large_base_example,
+            HealthCheck.data_too_large,
         ],
         print_blob=False,
+        phases=phases,
     )
-    @given(program=strategy)
-    def property_case(program: Program) -> None:
-        _run_one_hypothesis_example(program, config, state)
+    @given(programs=batch_strategy)
+    def property_batch(programs: list[Program]) -> None:
+        _run_one_hypothesis_batch(programs, config, state)
 
     failure_entries: list[dict[str, Any]] = []
     status = "passed"
     error_text = ""
     start = time.monotonic()
     try:
-        property_case()
-    except Exception as exc:  # Hypothesis raises custom failures / groups
+        property_batch()
+    except Exception as exc:
         status = "failed"
         error_text = f"{type(exc).__name__}: {exc}"
+        if batch_size > 1 and state.first_failure_program is not None:
+            searched = _independent_shrink_search(
+                config, feature, state, state.first_failure_category)
+            if searched is not None:
+                program, details = searched
+                exc = make_failure(
+                    state.first_failure_category or GENERATOR_ERROR,
+                    str(details.get("message", "searched failure")),
+                    program=program,
+                    details=details,
+                )
         failure_entries = _save_hypothesis_failure(state, exc, config, command)
         if not failure_entries:
             failure_entries = [{
@@ -1036,37 +1318,69 @@ def _run_hypothesis_feature(
         "requested": config.count,
         "executed": state.executed,
         "passed": state.passed,
+        "max_examples": config.hypothesis_examples,
+        "effective_batch_size": batch_size,
+        "batch_size": config.batch_size,
+        "shrink_search_count": config.shrink_search_count,
         "elapsed_seconds": round(elapsed, 3),
         "failures": len(failure_entries),
         "case_digests": state.case_digests,
+        "coverage": state.coverage.to_dict(),
         "error": error_text,
     }
-    return feature_report, failure_entries
+    return feature_report, failure_entries, state.coverage
 
 
-def _evaluate_replay_source(
-    source_text: str,
-    folder: Path,
+def _independent_shrink_search(
     config: Config,
-) -> CaseResult:
-    """Detailed replay of a source file without a Python expected-value oracle."""
-    records = _execute_detailed_source(source_text, folder, config, None)
+    feature: str,
+    state: RunState,
+    target_category: Optional[str],
+) -> Optional[tuple[Program, dict[str, Any]]]:
+    """Shrink a batch failure independently with a single-program Hypothesis run.
 
-    category, message, details = _classify_case(None, records, replay=True)
-    result = CaseResult(
-        expected=None,
-        category=category,
-        message=message,
-        details=details,
-        backends=records,
+    Batch generation disables Hypothesis' own shrink phase because shrinking a
+    fixed-size list of compiled programs is very expensive.  Once the batch has
+    been split and the failing function isolated, this single-case property
+    re-finds the same failure category and uses Hypothesis shrinking normally.
+    """
+    if target_category is None:
+        return None
+    strategy = _program_strategy(feature, config)
+    target_class = FAILURE_CLASSES.get(target_category, DifferentialFailure)
+
+    @seed(config.seed)
+    @settings(
+        max_examples=max(1, config.shrink_search_count),
+        database=None,
+        deadline=None,
+        verbosity=Verbosity.quiet,
+        suppress_health_check=[
+            HealthCheck.too_slow,
+            HealthCheck.filter_too_much,
+            HealthCheck.large_base_example,
+            HealthCheck.data_too_large,
+        ],
+        print_blob=False,
     )
-    _write_json(folder / "metadata.json", {
-        "source_sha256": _sha256(source_text),
-        "category": category,
-        "message": message,
-        "result": result.to_dict(),
-    })
-    return result
+    @given(program=strategy)
+    def search(program: Program) -> None:
+        result = _test_batch([program], config, state)
+        if result.failed and result.category == target_category:
+            raise target_class(
+                result.message, program=program, details=result.to_dict())
+
+    try:
+        search()
+    except Exception as exc:  # Hypothesis raises the shrunk failure
+        for leaf in _flatten_exceptions(exc):
+            if (
+                isinstance(leaf, DifferentialFailure)
+                and leaf.program is not None
+                and leaf.category == target_category
+            ):
+                return leaf.program, leaf.details
+    return None
 
 
 def _parse_args(argv: Optional[Sequence[str]]) -> Config:
@@ -1074,11 +1388,16 @@ def _parse_args(argv: Optional[Sequence[str]]) -> Config:
         description="TTC Hypothesis differential/property test runner")
     parser.add_argument("ttc", type=Path, help="path to the ttc executable")
     parser.add_argument("--count", type=int, default=100,
-                        help="Hypothesis examples per selected feature (default: 100)")
+                        help="target number of cases per selected feature (default: 100)")
     parser.add_argument("--seed", type=int, default=0,
                         help="Hypothesis seed; fixed seed reproduces the same cases")
-    parser.add_argument("--only", choices=("all", "expression", "assignment"),
-                        default="all", help="generator feature(s) to run")
+    parser.add_argument(
+        "--only", choices=("all",) + FEATURES, default="all",
+        help="generator feature(s) to run")
+    parser.add_argument("--batch-size", type=int, default=20,
+                        help="functions per translation unit (default: 20; 1 = original single-case mode)")
+    parser.add_argument("--shrink-search-count", type=int, default=100,
+                        help="single-case Hypothesis search budget for shrinking a batch failure")
     parser.add_argument("--replay", type=Path,
                         help="replay one .c file, or all top-level .c files in a directory")
     parser.add_argument("--promote", metavar="NAME",
@@ -1092,12 +1411,13 @@ def _parse_args(argv: Optional[Sequence[str]]) -> Config:
     parser.add_argument("--max-variables", type=int, default=3,
                         help="maximum initial local declarations per program")
     parser.add_argument("--max-statements", type=int, default=3,
-                        help="maximum extra statements after the mandatory assignment")
+                        help="maximum extra statements")
     parser.add_argument("--max-block-depth", type=int, default=2,
                         help="maximum nested block depth")
     parser.add_argument("--test-emit-expr", type=Path, default=None,
                         help="path to the unfolded test driver (default: beside ttc)")
-    parser.add_argument("--gcc", default="gcc", help="GCC driver used for linking and -O0 reference")
+    parser.add_argument("--gcc", default="gcc",
+                        help="GCC driver used for linking and -O0 reference")
     parser.add_argument("--clang", default=None,
                         help="Clang -O0 reference compiler (default: auto-detect)")
     parser.add_argument("--no-clang", action="store_true",
@@ -1106,6 +1426,10 @@ def _parse_args(argv: Optional[Sequence[str]]) -> Config:
 
     if args.count < 1:
         parser.error("--count must be at least 1")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
+    if args.shrink_search_count < 1:
+        parser.error("--shrink-search-count must be at least 1")
     if args.max_depth < 0:
         parser.error("--max-depth must be non-negative")
     if args.max_variables < 1:
@@ -1156,6 +1480,8 @@ def _parse_args(argv: Optional[Sequence[str]]) -> Config:
         count=args.count,
         seed=args.seed,
         only=args.only,
+        batch_size=args.batch_size,
+        shrink_search_count=args.shrink_search_count,
         max_depth=args.max_depth,
         max_variables=args.max_variables,
         max_statements=args.max_statements,
@@ -1189,6 +1515,10 @@ def _base_report(config: Config, run_dir: Path, command: Sequence[str]) -> dict[
         "seed": config.seed,
         "count": config.count,
         "only": config.only,
+        "batch_size": config.batch_size,
+        "shrink_search_count": config.shrink_search_count,
+        "effective_batch_size": config.effective_batch_size,
+        "hypothesis_examples": config.hypothesis_examples,
         "max_depth": config.max_depth,
         "max_variables": config.max_variables,
         "max_statements": config.max_statements,
@@ -1203,15 +1533,21 @@ def _base_report(config: Config, run_dir: Path, command: Sequence[str]) -> dict[
         "features": [],
         "failures": [],
         "replay": [],
+        "coverage": CoverageAccumulator("all").to_dict(),
         "status": "passed",
     }
 
 
 def _print_feature_summary(feature: str, report: dict[str, Any]) -> None:
+    coverage = report.get("coverage", {})
+    source = coverage.get("source_coverage", {})
     if report["status"] == "passed":
         print(
             f"[{feature}] {report['passed']}/{report['requested']} cases passed "
-            f"(seed={report['seed']}, {report['elapsed_seconds']:.2f}s)"
+            f"(unique={source.get('unique_sources', '?')}, "
+            f"dup={source.get('duplicate_rate', 0.0):.1%}, "
+            f"batches={source.get('batches', '?')}, seed={report['seed']}, "
+            f"{report['elapsed_seconds']:.2f}s)"
         )
     else:
         print(
@@ -1229,13 +1565,13 @@ def _print_feature_summary(feature: str, report: dict[str, Any]) -> None:
 def _run_generation(config: Config, command: Sequence[str]) -> tuple[int, dict[str, Any], Path]:
     run_dir = _new_run_dir(config)
     report = _base_report(config, run_dir, command)
+    overall = CoverageAccumulator("all")
     exit_code = 0
     for feature in config.features:
-        if feature == "expression" and config.max_depth < 0:
-            continue
-        feature_report, failures = _run_hypothesis_feature(
+        feature_report, failures, coverage = _run_hypothesis_feature(
             config, feature, run_dir, command)
         feature_report["_failures"] = failures
+        overall.merge(coverage)
         report["features"].append(feature_report)
         report["failures"].extend(failures)
         _print_feature_summary(feature, feature_report)
@@ -1245,6 +1581,7 @@ def _run_generation(config: Config, command: Sequence[str]) -> tuple[int, dict[s
             break
     for feature_report in report["features"]:
         feature_report.pop("_failures", None)
+    report["coverage"] = overall.to_dict()
     report["report_path"] = str(run_dir / "report.json")
     return exit_code, report, run_dir
 
@@ -1299,11 +1636,10 @@ def _run_replay(config: Config, command: Sequence[str]) -> tuple[int, dict[str, 
             })
             print(f"[replay] FAILED {source_path}: {result.category}: {result.message}")
         else:
-            print(f"[replay] passed {source_path}: {result.details.get('reference')}")
+            print(f"[replay] passed {source_path}: {result.details.get('reference_values')}")
 
     if any(item["category"] is not None for item in report["replay"]):
         if config.promote:
-            # Only promote a confirmed failing replay source.
             failed_entry = next(
                 item for item in report["replay"] if item["category"] is not None)
             target_name = config.promote
@@ -1338,7 +1674,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if exit_code == 0:
         total = sum(item.get("passed", 0) for item in report["features"])
         if config.replay is None:
-            print(f"OK: {total} passing examples across {len(report['features'])} feature(s)")
+            print(f"OK: {total} passing cases across {len(report['features'])} feature(s)")
     return exit_code
 
 

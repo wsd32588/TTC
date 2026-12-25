@@ -58,6 +58,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from diffgen import (  # noqa: E402
     Assign,
     Block,
+    ChainAssign,
     Decl,
     I32,
     I64_LONG,
@@ -67,16 +68,25 @@ from diffgen import (  # noqa: E402
     U64_LONG,
     U64_LLONG,
     LiteralError,
+    arg_sets_for_arity,
     assignment_program_strategy,
     binary_op,
     c_div,
     c_mod,
+    dependency_program_strategy,
     eval_program,
+    eval_program_values,
     expression_depth,
     expression_program_strategy,
     literal_type,
+    params_program_strategy,
+    program_arg_sets,
+    program_has_assignments,
+    referenced_names,
     render_program,
+    scope_program_strategy,
 )
+from diffgen.stats import _syntax_features  # noqa: E402
 
 WORK_ROOT = REPO_ROOT / "build" / "differential" / "selftest"
 SETTINGS = settings(
@@ -181,15 +191,15 @@ def _max_expr_depth(program) -> int:
 def check_failure_categories() -> None:
     import differential as diff
 
-    def record(name: str, actual: int) -> diff.BackendRecord:
+    def record(name: str, actual: list[int]) -> diff.BackendRecord:
         item = diff.BackendRecord(backend=name)
         item.compile_status = "ok"
         item.link_status = "ok"
         item.run_status = "ok"
-        item.actual = actual
+        item.actual_values = list(actual)
         return item
 
-    def records(ttc: int, unfolded: int, gcc: int, clang: int):
+    def records(ttc: list[int], unfolded: list[int], gcc: list[int], clang: list[int]):
         return {
             "ttc": record("ttc", ttc),
             "unfolded": record("unfolded", unfolded),
@@ -197,33 +207,41 @@ def check_failure_categories() -> None:
             "clang": record("clang", clang),
         }
 
-    assert diff._classify_case(5, records(5, 5, 5, 5))[0] is None
+    assert diff._classify_case([5], records([5], [5], [5], [5]))[0] is None
     assert diff._classify_case(
-        5, records(5, 5, 6, 5))[0] == diff.REFERENCE_DISAGREEMENT
+        [5], records([5], [5], [6], [5]))[0] == diff.REFERENCE_DISAGREEMENT
     assert diff._classify_case(
-        5, records(6, 5, 5, 5))[0] == diff.RESULT_MISMATCH
+        [5], records([6], [5], [5], [5]))[0] == diff.RESULT_MISMATCH
     assert diff._classify_case(
-        5, records(6, 6, 6, 6))[0] == diff.GENERATOR_ERROR
+        [5], records([6], [6], [6], [6]))[0] == diff.GENERATOR_ERROR
+    # Multiple output values (parameterized functions) must compare all lines.
+    assert diff._classify_case(
+        [1, 2], records([1, 2], [1, 2], [1, 2], [1, 2]))[0] is None
+    assert diff._classify_case(
+        [1, 2], records([1, 3], [1, 2], [1, 2], [1, 2]))[0] == diff.RESULT_MISMATCH
 
-    compile_failed = records(5, 5, 5, 5)
+    compile_failed = records([5], [5], [5], [5])
     compile_failed["ttc"].compile_status = "failed"
-    assert diff._classify_case(5, compile_failed)[0] == diff.COMPILE_FAILURE
+    assert diff._classify_case([5], compile_failed)[0] == diff.COMPILE_FAILURE
 
-    link_failed = records(5, 5, 5, 5)
+    link_failed = records([5], [5], [5], [5])
     link_failed["gcc"].link_status = "failed"
     assert diff._classify_case(
-        5, link_failed)[0] == diff.ASSEMBLE_OR_LINK_FAILURE
+        [5], link_failed)[0] == diff.ASSEMBLE_OR_LINK_FAILURE
 
-    run_failed = records(5, 5, 5, 5)
+    run_failed = records([5], [5], [5], [5])
     run_failed["gcc"].run_status = "failed"
-    assert diff._classify_case(5, run_failed)[0] == diff.RUN_FAILURE
+    assert diff._classify_case([5], run_failed)[0] == diff.RUN_FAILURE
 
     for backend in ("ttc", "unfolded", "gcc"):
         item = diff.BackendRecord(backend=backend)
         item.compile_status = "timeout"
-        others = {name: record(name, 5) for name in ("ttc", "unfolded", "gcc", "clang")}
+        others = {
+            name: record(name, [5])
+            for name in ("ttc", "unfolded", "gcc", "clang")
+        }
         others[backend] = item
-        assert diff._classify_case(5, others)[0] == diff.TIMEOUT
+        assert diff._classify_case([5], others)[0] == diff.TIMEOUT
 
 
 @seed(20261225)
@@ -258,6 +276,83 @@ def property_expression_generator(program) -> None:
     assert _max_expr_depth(program) <= 3
     source = render_program(program)
     assert source.count("(") == source.count(")")
+
+
+def _all_stmts(stmts):
+    for stmt in stmts:
+        yield stmt
+        if isinstance(stmt, Block):
+            yield from _all_stmts(stmt.stmts)
+
+
+def _is_self_update(stmt) -> bool:
+    if isinstance(stmt, Assign):
+        return stmt.name in referenced_names(stmt.expr)
+    if isinstance(stmt, ChainAssign):
+        refs = referenced_names(stmt.expr)
+        return any(target in refs for target in stmt.targets)
+    return False
+
+
+@seed(20261225)
+@settings(
+    max_examples=30,
+    database=None,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(dependency_program_strategy(
+    max_depth=2, max_variables=3, max_statements=2, max_block_depth=2))
+def property_dependency_generator(program) -> None:
+    values = eval_program_values(program)
+    assert len(values) == 1
+    assert INT_MIN <= values[0] <= INT_MAX
+    assert referenced_names(program.return_expr)
+    removed = eval_program_values(program, skip_assignments=True)
+    assert removed != values, "dependency return must change without assignments"
+    statements = list(_all_stmts(program.body))
+    assert any(isinstance(stmt, ChainAssign) for stmt in statements)
+    assert any(_is_self_update(stmt) for stmt in statements)
+
+
+@seed(20261225)
+@settings(
+    max_examples=30,
+    database=None,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(scope_program_strategy(
+    max_depth=2, max_variables=3, max_statements=2, max_block_depth=2))
+def property_scope_generator(program) -> None:
+    values = eval_program_values(program)
+    assert len(values) == 1 and INT_MIN <= values[0] <= INT_MAX
+    features = _syntax_features(program)
+    assert features["shadowing_declarations"] >= 1
+    assert features["max_nested_scope_depth"] >= 2
+    assert referenced_names(program.return_expr)
+
+
+@seed(20261225)
+@settings(
+    max_examples=30,
+    database=None,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(params_program_strategy(
+    max_depth=2, max_variables=2, max_statements=2, max_block_depth=2))
+def property_params_generator(program) -> None:
+    arity = len(program.params)
+    assert 1 <= arity <= 6
+    assert program_arg_sets(program) == arg_sets_for_arity(arity)
+    values = eval_program_values(program)
+    assert len(values) == len(arg_sets_for_arity(arity))
+    assert all(INT_MIN <= value <= INT_MAX for value in values)
+    assert len(set(values)) > 1, "driver arguments must affect the result"
+    features = _syntax_features(program)
+    assert features["parameter_reads"] >= arity
+    assert features["returns_referencing_parameters"] == 1
 
 
 def _find_ttc() -> Path:
@@ -305,12 +400,12 @@ exit 7
 """
 
 
-def _wrong_result_emit(real_test_emit_expr: Path) -> str:
-    """A fake unfolded backend that is only wrong for programs containing *.
+def _wrong_result_emit(real_test_emit_expr: Path, marker: str = "*") -> str:
+    """A fake unfolded backend that is only wrong for programs containing marker.
 
     Other programs are delegated to the real test_emit_expr, so Hypothesis can
-    shrink a failing example down to the smallest expression containing a
-    multiplication instead of every program failing immediately.
+    shrink a failing example down to the smallest program containing the
+    selected marker instead of every program failing immediately.
     """
     lines = [
         "#!/usr/bin/env python3",
@@ -319,7 +414,7 @@ def _wrong_result_emit(real_test_emit_expr: Path) -> str:
         "",
         f"REAL = {str(real_test_emit_expr)!r}",
         'source = sys.argv[1] if len(sys.argv) > 1 else ""',
-        'if "*" in source:',
+        f"if {marker!r} in source:",
         "    sys.stdout.write(",
         "        '.intel_syntax noprefix\\n'",
         "        '.text\\n'",
@@ -364,6 +459,7 @@ def check_simulated_wrong_result(ttc: Path) -> None:
 
     proc = _run_cli([
         str(ttc), "--only", "expression", "--count", "12", "--seed", "7",
+        "--batch-size", "1",
         "--test-emit-expr", str(fake), "--work-dir", str(work),
     ])
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
@@ -420,6 +516,45 @@ def check_simulated_wrong_result(ttc: Path) -> None:
     assert dir_report["replay"][0]["category"] == "result_mismatch"
 
 
+def check_simulated_batch_failure(ttc: Path) -> None:
+    root = WORK_ROOT / "batch_wrong_result"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    fake = root / "fake_wrong_emit.py"
+    _write_script(fake, _wrong_result_emit(_find_test_emit_expr(ttc), marker="+"))
+    proc = _run_cli([
+        str(ttc), "--only", "expression", "--count", "12", "--seed", "42",
+        "--batch-size", "4", "--shrink-search-count", "40",
+        "--test-emit-expr", str(fake), "--work-dir", str(root / "runs"),
+    ])
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    report_path = _report_path(proc)
+    report = json.loads(report_path.read_text())
+    assert report["batch_size"] == 4
+    assert report["hypothesis_examples"] == 3
+    assert report["status"] == "failed"
+    failure = report["failures"][0]
+    assert failure["category"] == "result_mismatch", failure
+    run_dir = report_path.parent
+    original = run_dir / failure["original_source"]
+    shrunk = run_dir / failure["shrunk_source"]
+    assert original.is_file() and shrunk.is_file()
+    original_text = original.read_text()
+    shrunk_text = shrunk.read_text()
+    assert "int target(void)" in original_text
+    assert len(shrunk_text) < len(original_text)
+    assert "+" in shrunk_text
+    _check_artifacts(failure, run_dir, report)
+
+    replay_proc = _run_cli([
+        str(ttc), "--replay", str(shrunk), "--test-emit-expr", str(fake),
+        "--work-dir", str(root / "replay_runs"),
+    ])
+    assert replay_proc.returncode == 1, (replay_proc.stdout, replay_proc.stderr)
+    replay_report = json.loads(_report_path(replay_proc).read_text())
+    assert replay_report["replay"][0]["category"] == "result_mismatch"
+
+
 def check_simulated_compile_failure(ttc: Path) -> None:
     root = WORK_ROOT / "compile_failure"
     shutil.rmtree(root, ignore_errors=True)
@@ -427,7 +562,8 @@ def check_simulated_compile_failure(ttc: Path) -> None:
     fake = root / "fake_failing_emit.sh"
     _write_script(fake, FAILING_EMIT)
     proc = _run_cli([
-        str(ttc), "--only", "expression", "--count", "5", "--seed", "7",
+        str(ttc), "--only", "expression", "--count", "3", "--seed", "7",
+        "--batch-size", "1",
         "--test-emit-expr", str(fake), "--work-dir", str(root / "runs"),
     ])
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
@@ -443,17 +579,62 @@ def check_fixed_seed_reproducibility(ttc: Path) -> None:
     root = WORK_ROOT / "reproducibility"
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
-    digests = []
-    for attempt in range(2):
-        proc = _run_cli([
-            str(ttc), "--only", "expression", "--count", "3", "--seed", "42",
-            "--work-dir", str(root / f"run-{attempt}"),
-        ])
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        report = json.loads(_report_path(proc).read_text())
-        assert report["status"] == "passed"
-        digests.append(report["features"][0]["case_digests"])
-    assert digests[0] == digests[1], "fixed --seed did not reproduce case digests"
+    for batch_size, count in ((1, 3), (4, 8)):
+        digests = []
+        for attempt in range(2):
+            proc = _run_cli([
+                str(ttc), "--only", "expression", "--count", str(count),
+                "--seed", "42", "--batch-size", str(batch_size),
+                "--work-dir", str(root / f"b{batch_size}-run-{attempt}"),
+            ])
+            assert proc.returncode == 0, (proc.stdout, proc.stderr)
+            report = json.loads(_report_path(proc).read_text())
+            assert report["status"] == "passed"
+            digests.append(report["features"][0]["case_digests"])
+        assert digests[0] == digests[1], (
+            f"fixed --seed did not reproduce case digests for batch={batch_size}")
+
+
+def check_coverage_report(ttc: Path) -> None:
+    root = WORK_ROOT / "coverage"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    proc = _run_cli([
+        str(ttc), "--only", "dependency", "--count", "8", "--seed", "1",
+        "--batch-size", "2", "--work-dir", str(root / "dependency"),
+    ])
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    report = json.loads(_report_path(proc).read_text())
+    coverage = report["features"][0]["coverage"]
+    source = coverage["source_coverage"]
+    assert source["executed_cases"] == 8
+    assert source["unique_sources"] >= 1
+    assert 0.0 <= source["duplicate_rate"] <= 1.0
+    assert "operators" in coverage["syntax_features"]
+    assert coverage["syntax_features"]["chain_assignments"] > 0
+    assert coverage["syntax_features"]["self_updates"] > 0
+    assert coverage["syntax_features"]["expression_depth_histogram"]
+    semantic = coverage["semantic_dependency"]
+    assert semantic["changed_when_assignments_removed"] == semantic["cases_with_assignments"]
+    assert semantic["semantic_dependency_ratio"] == 1.0
+    assert "ttc" in coverage["timings"]
+    for backend in coverage["timings"]:
+        for stage in ("compile", "link", "run"):
+            assert stage in coverage["timings"][backend], (backend, stage)
+
+    proc = _run_cli([
+        str(ttc), "--only", "params", "--count", "8", "--seed", "1",
+        "--batch-size", "2", "--work-dir", str(root / "params"),
+    ])
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    report = json.loads(_report_path(proc).read_text())
+    coverage = report["features"][0]["coverage"]
+    semantic = coverage["semantic_dependency"]
+    assert semantic["parameterized_cases"] == 8
+    assert semantic["param_sensitivity_ratio"] == 1.0
+    assert semantic["returns_referencing_parameters"] == 8
+    arities = coverage["syntax_features"]["parameter_arity_histogram"]
+    assert arities and all(1 <= int(key) <= 6 for key in arities)
 
 
 def main() -> int:
@@ -465,6 +646,9 @@ def main() -> int:
         ("failure category classification", check_failure_categories),
         ("assignment generator safety", property_assignment_generator),
         ("expression generator safety", property_expression_generator),
+        ("dependency generator data-dependence property", property_dependency_generator),
+        ("scope generator shadowing property", property_scope_generator),
+        ("params generator arity/argument property", property_params_generator),
     ]
     failures = 0
     for name, check in checks:
@@ -486,8 +670,13 @@ def main() -> int:
     for name, check in [
         ("simulated wrong-result fault: detect/shrink/artifacts/replay/promote",
          check_simulated_wrong_result),
-        ("simulated compile failure: detect/shrink", check_simulated_compile_failure),
-        ("fixed seed reproducibility", check_fixed_seed_reproducibility),
+        ("simulated batch wrong-result fault: split/isolate/shrink",
+         check_simulated_batch_failure),
+        ("simulated compile failure: detect/shrink",
+         check_simulated_compile_failure),
+        ("fixed seed reproducibility (single and batch)",
+         check_fixed_seed_reproducibility),
+        ("coverage/timing report fields", check_coverage_report),
     ]:
         try:
             check(ttc)

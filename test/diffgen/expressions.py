@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Union
+from typing import Mapping, Sequence, Union
 
 from hypothesis import strategies as st
 
@@ -88,6 +88,25 @@ for _suffix in SUFFIXES:
         _valid.append(_value)
     EDGE_VALUES_BY_SUFFIX[_suffix] = tuple(_valid)
 
+# Boundary constants as ready-made expressions.  Negative boundaries are
+# represented with unary minus, exactly as C source would spell them.
+BOUNDARY_EXPRESSIONS: tuple["Expr", ...] = (
+    Literal(0, ""),
+    Literal(1, ""),
+    Unary("-", Literal(1, "")),
+    Literal((1 << 31) - 1, ""),
+    Unary("-", Literal(1 << 31, "")),
+    Literal((1 << 32) - 1, "u"),
+    Unary("-", Literal(1, "u")),
+    Literal((1 << 63) - 1, "ll"),
+    Literal((1 << 64) - 1, "ull"),
+    Unary("~", Literal(0, "")),
+)
+BOUNDARY_LEAF_EXPRESSIONS = tuple(
+    expr for expr in BOUNDARY_EXPRESSIONS if isinstance(expr, Literal))
+BOUNDARY_UNARY_EXPRESSIONS = tuple(
+    expr for expr in BOUNDARY_EXPRESSIONS if isinstance(expr, Unary))
+
 # Fixed index range for selecting a variable out of the currently visible
 # environment.  Keeping the strategy's integer range independent of the
 # dynamically-sized environment makes shrinking safer and deterministic.
@@ -139,6 +158,55 @@ def eval_expression(expr: Expr, env: Mapping[str, int]) -> tuple[CIntType, int]:
     raise TypeError(f"unknown expression node {type(expr).__name__}")
 
 
+def eval_expression_values(
+    expr: Expr,
+    envs: Sequence[Mapping[str, int]],
+) -> tuple[int, ...]:
+    """Evaluate an expression against every argument-set environment."""
+    return tuple(eval_expression(expr, env)[1] for env in envs)
+
+
+def referenced_names(expr: Expr) -> frozenset[str]:
+    """Names of all variable/parameter references in an expression tree."""
+    if isinstance(expr, Literal):
+        return frozenset()
+    if isinstance(expr, VarRef):
+        return frozenset((expr.name,))
+    if isinstance(expr, Unary):
+        return referenced_names(expr.operand)
+    if isinstance(expr, Binary):
+        return referenced_names(expr.lhs) | referenced_names(expr.rhs)
+    if isinstance(expr, Paren):
+        return referenced_names(expr.inner)
+    raise TypeError(f"unknown expression node {type(expr).__name__}")
+
+
+def int_const_expression(value: int) -> Expr:
+    """Render an int constant with a safe negative spelling when needed."""
+    if value < 0:
+        return Unary("-", Literal(-value, ""))
+    return Literal(value, "")
+
+
+def _normalize_envs(
+    env: Mapping[str, int] | None,
+    envs: Sequence[Mapping[str, int]] | None,
+) -> tuple[Mapping[str, int], ...]:
+    if env is not None and envs is not None:
+        raise ValueError("pass either env or envs, not both")
+    if envs is not None:
+        result = tuple(envs)
+    else:
+        result = (env if env is not None else {},)
+    if not result:
+        raise ValueError("at least one environment is required")
+    names = tuple(sorted(result[0]))
+    for other in result[1:]:
+        if tuple(sorted(other)) != names:
+            raise ValueError("all environments must expose the same variables")
+    return result
+
+
 def render_expr(expr: Expr) -> str:
     if isinstance(expr, Literal):
         return f"{expr.value}{expr.suffix}"
@@ -185,9 +253,9 @@ def literal_strategy(draw: st.DrawFn) -> Literal:
     suffix = draw(st.sampled_from(SUFFIXES))
     kind = draw(st.integers(min_value=0, max_value=9))
     if kind < 5:
-        value = draw(st.integers(min_value=0, max_value=20))
-    elif kind < 9:
-        value = draw(st.integers(min_value=0, max_value=1000))
+        value = draw(st.integers(min_value=0, max_value=50))
+    elif kind < 8:
+        value = draw(st.integers(min_value=0, max_value=100000))
     else:
         value = draw(st.sampled_from(EDGE_VALUES_BY_SUFFIX[suffix]))
     return Literal(value, suffix)
@@ -196,23 +264,36 @@ def literal_strategy(draw: st.DrawFn) -> Literal:
 @st.composite
 def _variable_ref_strategy(
     draw: st.DrawFn,
-    env: Mapping[str, int],
+    envs: Sequence[Mapping[str, int]],
 ) -> VarRef:
-    names = tuple(sorted(env))
+    names = tuple(sorted(envs[0]))
     index = draw(st.integers(min_value=0, max_value=VAR_SELECT_SLOTS - 1))
     return VarRef(names[index % len(names)])
 
 
-def _leaf_strategy(env: Mapping[str, int]) -> st.SearchStrategy[Expr]:
-    leaves: list[st.SearchStrategy[Expr]] = [literal_strategy()]
-    if env:
-        leaves.append(_variable_ref_strategy(env))
-    return st.one_of(leaves)
+@st.composite
+def _leaf_strategy(
+    draw: st.DrawFn,
+    envs: Sequence[Mapping[str, int]],
+) -> Expr:
+    kind = draw(st.integers(min_value=0, max_value=9))
+    if kind < 6:
+        return draw(literal_strategy())
+    if kind < 8:
+        return draw(st.sampled_from(BOUNDARY_LEAF_EXPRESSIONS))
+    if envs[0]:
+        return draw(_variable_ref_strategy(envs))
+    return draw(literal_strategy())
 
 
-def _safe_unary(op: str, operand: Expr, env: Mapping[str, int]) -> Expr:
+def _safe_unary(
+    op: str,
+    operand: Expr,
+    envs: Sequence[Mapping[str, int]],
+) -> Expr:
     try:
-        unary_op(op, *eval_expression(operand, env))
+        for env in envs:
+            unary_op(op, *eval_expression(operand, env))
     except UnsafeOperation:
         # Simplest valid expression that has no undefined behavior.
         return operand
@@ -223,19 +304,23 @@ def _safe_binary(
     op: str,
     lhs: Expr,
     rhs: Expr,
-    env: Mapping[str, int],
+    envs: Sequence[Mapping[str, int]],
 ) -> Expr:
-    lhs_type, lhs_value = eval_expression(lhs, env)
-    rhs_type, rhs_value = eval_expression(rhs, env)
+    lhs_type = expression_type(lhs, envs[0])
+    rhs_type = expression_type(rhs, envs[0])
+    lhs_values = eval_expression_values(lhs, envs)
+    rhs_values = eval_expression_values(rhs, envs)
     try:
-        binary_op(op, lhs_type, lhs_value, rhs_type, rhs_value)
+        for lhs_value, rhs_value in zip(lhs_values, rhs_values):
+            binary_op(op, lhs_type, lhs_value, rhs_type, rhs_value)
     except UnsafeOperation:
         if op in ("/", "%"):
             # Keep the division/modulo operator in the generated language, but
             # replace an unsafe divisor such as zero or -1 with literal 1.
             one = Literal(1, "")
             try:
-                binary_op(op, lhs_type, lhs_value, *eval_expression(one, env))
+                for lhs_value in lhs_values:
+                    binary_op(op, lhs_type, lhs_value, *eval_expression(one, envs[0]))
             except UnsafeOperation:
                 return lhs
             return Binary(op, lhs, one)
@@ -249,9 +334,11 @@ def expression_strategy(
     draw: st.DrawFn,
     env: Mapping[str, int] | None = None,
     depth: int = 4,
+    *,
+    envs: Sequence[Mapping[str, int]] | None = None,
 ) -> Expr:
     """Generate an expression tree of at most ``depth`` nested operations."""
-    visible = {} if env is None else env
+    visible = _normalize_envs(env, envs)
     if depth <= 0:
         return draw(_leaf_strategy(visible))
 
@@ -259,16 +346,18 @@ def expression_strategy(
     if kind <= 2:
         return draw(_leaf_strategy(visible))
     if kind == 3:
-        inner = draw(expression_strategy(visible, depth=depth - 1))
+        inner = draw(expression_strategy(envs=visible, depth=depth - 1))
         return Paren(inner)
-    if kind <= 5:
+    if kind == 4:
+        return draw(st.sampled_from(BOUNDARY_UNARY_EXPRESSIONS))
+    if kind <= 6:
         op = draw(st.sampled_from(UNARY_OPS))
-        operand = draw(expression_strategy(visible, depth=depth - 1))
+        operand = draw(expression_strategy(envs=visible, depth=depth - 1))
         return _safe_unary(op, operand, visible)
 
     op = draw(st.sampled_from(BINARY_OPS))
-    lhs = draw(expression_strategy(visible, depth=depth - 1))
-    rhs = draw(expression_strategy(visible, depth=depth - 1))
+    lhs = draw(expression_strategy(envs=visible, depth=depth - 1))
+    rhs = draw(expression_strategy(envs=visible, depth=depth - 1))
     return _safe_binary(op, lhs, rhs, visible)
 
 
@@ -277,20 +366,54 @@ def int_range_expression_strategy(
     draw: st.DrawFn,
     env: Mapping[str, int] | None = None,
     depth: int = 4,
+    *,
+    envs: Sequence[Mapping[str, int]] | None = None,
 ) -> Expr:
     """Expression whose value is representable as C ``int``.
 
-    Values that are not representable as int are replaced by 0.  This avoids
-    implementation-defined conversions when storing to an int variable or
-    returning from ``int target(void)``.  The underlying expression strategy
-    already guarantees that no intermediate operation is undefined.
+    A few retries avoid turning most out-of-range boundary/suffix expressions
+    into the same ``0`` source (which ruins uniqueness).  The fallback leaf is
+    still a safe int expression.  The underlying expression strategy already
+    guarantees that no intermediate operation is undefined.
     """
-    visible = {} if env is None else env
-    expr = draw(expression_strategy(visible, depth=depth))
-    try:
-        _, value = eval_expression(expr, visible)
-    except UnsafeOperation:
-        return Literal(0, "")
-    if not INT_MIN <= value <= INT_MAX:
-        return Literal(0, "")
-    return expr
+    visible = _normalize_envs(env, envs)
+    for _ in range(3):
+        expr = draw(expression_strategy(envs=visible, depth=depth))
+        try:
+            values = eval_expression_values(expr, visible)
+        except UnsafeOperation:
+            continue
+        if all(INT_MIN <= value <= INT_MAX for value in values):
+            return expr
+    if visible[0] and draw(st.integers(min_value=0, max_value=1)) == 0:
+        return draw(_variable_ref_strategy(visible))
+    return Literal(draw(st.integers(min_value=0, max_value=20)), "")
+
+
+@st.composite
+def int_expression_with_reference_strategy(
+    draw: st.DrawFn,
+    envs: Sequence[Mapping[str, int]],
+    required_name: str,
+    depth: int = 4,
+    require_change_from: Sequence[int] | None = None,
+) -> Expr:
+    """Generate a safe int expression that reads ``required_name``.
+
+    If Hypothesis draws a tree that does not mention the required variable (or
+    does not change it when ``require_change_from`` is supplied), fall back to
+    a direct read or its bitwise complement.  Both fallbacks are safe for all
+    int values and preserve the data-dependency property.
+    """
+    env_list = _normalize_envs(None, envs)
+    if required_name not in env_list[0]:
+        raise ValueError(f"required variable {required_name!r} is not visible")
+    expr = draw(int_range_expression_strategy(envs=env_list, depth=depth))
+    if required_name in referenced_names(expr):
+        if require_change_from is None:
+            return expr
+        if eval_expression_values(expr, env_list) != tuple(require_change_from):
+            return expr
+    if require_change_from is not None:
+        return Unary("~", VarRef(required_name))
+    return VarRef(required_name)
