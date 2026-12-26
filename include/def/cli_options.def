@@ -1,0 +1,11 @@
+// cli_options.def
+// 名称          参数              停止阶段      输出方式    状态
+OPTION(Tokens,   "--dump-tokens", Lexer,        Dump,      Ready)
+OPTION(Preprocess,"-E",           Preprocessor, Emit,      Ready)
+OPTION(AST,      "--dump-ast",    Parser,       Dump,      Pending)
+OPTION(IR,       "--dump-ir",     IR,           Dump,      Ready)
+OPTION(VerifyIR, "--verify-ir",   IRVerify,     None,      Pending)
+OPTION(MIR,      "--dump-mir",    MachineIR,    Dump,      Pending)
+OPTION(Assembly, "-S",            Assembly,     Emit,      Ready)
+OPTION(Object,   "-c",            Object,       Emit,      Pending)
+OPTION(Syntax,   "-fsyntax-only", Parser,       None,      Pending)

@@ -1,10 +1,9 @@
 #include "driver.hpp"
-
+#include "options.hpp"
 #include "actions.hpp"
 #include "source_file.hpp"
 
 #include <fstream>
-#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -12,29 +11,6 @@
 
 namespace cli {
 namespace {
-enum class Mode { Tokens, Preprocess, Assembly };
-
-struct Options {
-    Mode mode = Mode::Tokens;
-    const char* input = nullptr;
-};
-
-std::optional<Options> parse_options(int argc, char** argv) {
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg = argv[i];
-        if (arg == "-E" || arg == "-S") {
-            if (options.mode != Mode::Tokens) return std::nullopt;
-            options.mode = arg == "-E" ? Mode::Preprocess : Mode::Assembly;
-        } else {
-            if (arg.empty() || arg.starts_with('-') || options.input) return std::nullopt;
-            options.input = argv[i];
-        }
-    }
-    if (!options.input) return std::nullopt;
-    return options;
-}
-
 const SourceFile* read_input(FileTable& files, const char* path, std::ostream& diagnostics) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -59,27 +35,42 @@ const SourceFile* read_input(FileTable& files, const char* path, std::ostream& d
 } // namespace
 
 int run(int argc, char** argv, std::ostream& output, std::ostream& diagnostics) {
-    const auto options = parse_options(argc, argv);
-    if (!options) {
-        diagnostics << "usage: ttc [-E | -S] <source-file>\n";
-        return 1;
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        print_help(output);
+        return output.flush() ? 0 : 1;
     }
 
+    const auto parsed = parse_options(argc, argv, diagnostics);
+    if (!parsed) {
+        if (parsed.error() == std::errc::not_supported) {
+            diagnostics << "ttc: error: " << parsed.error().message() << '\n';
+        } else {
+            print_usage(diagnostics);
+        }
+        return 1;
+    }
+    const auto& options = parsed.value();
+
     FileTable files;
-    const auto* source = read_input(files, options->input, diagnostics);
+    const auto* source = read_input(files, options.input, diagnostics);
     if (!source) return 1;
 
     bool ok = false;
-    switch (options->mode) {
-    case Mode::Tokens:
+    switch (options.stop_after) {
+    case Stage::Lexer:
         ok = dump_tokens(*source, output, diagnostics);
         break;
-    case Mode::Preprocess:
+    case Stage::Preprocessor:
         ok = write_preprocessed_source(files, source->path(), output, diagnostics);
         break;
-    case Mode::Assembly:
-        ok = write_assembly(files, source->path(), output, diagnostics);
+    case Stage::IR:
+    case Stage::Assembly:
+        ok = write_ir_or_assembly(options.stop_after, files, source->path(),
+                                  output, diagnostics);
         break;
+    default:
+        diagnostics << "ttc: error: no handler for selected stage\n";
+        return 1;
     }
     if (!output.flush()) {
         diagnostics << source->path() << ": error: cannot write output\n";

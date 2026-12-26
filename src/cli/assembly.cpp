@@ -1,9 +1,11 @@
 #include "actions.hpp"
+#include "options.hpp"
 
 #include "codegen/x86_64.hpp"
 #include "diagnostic.hpp"
 #include "parser/parser.hpp"
 #include "units/translation.hpp"
+#include "ir/dump.hpp"
 #include "ir/ir_builder.hpp"
 
 #include <iomanip>
@@ -47,7 +49,8 @@ bool parse_translation_unit(
 }
 } // namespace
 
-bool write_assembly(
+bool write_ir_or_assembly(
+    Stage stop_after,
     FileTable& files, std::string_view path,
     std::ostream& output, std::ostream& diagnostics
 ) {
@@ -55,9 +58,6 @@ bool write_assembly(
     if (!parse_translation_unit(files, path, unit, diagnostics)) return false;
 
     // Parser 已销毁。节点由 unit 持有，函数名等 string_view 仍借用 files 中的源码。
-    // 后面的函数可能求值失败，全部生成成功后再写入标准输出。
-    std::ostringstream assembly;
-    codegen::x86_64 backend(unit, assembly);
     IRBuilder builder(unit, eval::EvalMode::Required);
     const auto module = builder.lower_module();
 
@@ -67,6 +67,14 @@ bool write_assembly(
         return false;
     }
 
+    // 只在整个模块构建成功后输出。调试新指令时，验证器和后端可能还不认识它。
+    if (stop_after == Stage::IR) {
+        dump_ir(module.value(), output);
+        return true;
+    }
+
+    std::ostringstream assembly;
+    codegen::x86_64 backend(unit, assembly);
     const auto result = backend.generate(module.value());
     if (!result) {
         diagnostics << path << ": error: " << result.error().message();
