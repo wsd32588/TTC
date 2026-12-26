@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -51,10 +52,22 @@ IRFunction returning(Operand value) {
 void check_modules() {
     check("empty module", verify(IRModule{}));
     FileTable files;
-    files.add("verify.c", "int left(void) { return 2 + 3 * 4; } "
-                          "int right(void) { return 8 - 3 - 2; } "
-                          "void notify(int x, int y) { return; } "
-                          "int main(void) {}");
+    files.add("verify.c", R"(
+        int left(void) { return 2 + 3 * 4; }
+        int right(void) { return 8 - 3 - 2; }
+        void notify(int x, int y) { return; }
+        int main(void) {}
+
+        int both(int x) { if (x) return 1; else return 2; return 9; }
+        int yes(int x) { if (x) return 1; else x = 2; return x; }
+        int no(int x) { if (x) x = 1; else return 2; return x; }
+        int neither(int x) { if (x) x = 1; else x = 2; return x; }
+        int single(int x) { if (x) return 1; return 2; }
+        int chain(int x, int y) {
+            if (x) return 1; else if (y) return 2; else return 3;
+        }
+        int nested(int x, int y) { if (x) if (y) return 1; return 2; }
+    )");
     TranslationUnit unit;
     Parser parser(files, unit);
     if (!parser.open_main_file("verify.c")) {
@@ -69,11 +82,29 @@ void check_modules() {
         }
     }
     const auto module = IRBuilder(unit).lower_module();
-    if (!module || module.value().functions().size() != 4) {
-        std::cerr << "Expected four functions from IRBuilder\n";
+    if (!module || module.value().functions().size() != 11) {
+        std::cerr << "Expected eleven functions from IRBuilder\n";
         std::exit(EXIT_FAILURE);
     }
     check("Parser -> IRBuilder -> verify", verify(module.value()));
+    // 后七个函数的条件均取自参数。漏生成整个 if 时，直线 IR 也能通过 verify。
+    for (const auto& fn : module.value().functions().subspan(4)) {
+        unsigned branches = 0;
+        unsigned jumps = 0;
+        for (const auto& inst : fn.instructions()) {
+            if (inst.op == Op::BrZero) ++branches;
+            if (inst.op == Op::Jmp) ++jumps;
+        }
+        const auto name = fn.name();
+        const unsigned expected_branches = name == "chain" || name == "nested" ? 2 : 1;
+        const unsigned expected_jumps = name == "no" || name == "neither" ? 1 : 0;
+        ++checks;
+        if (branches != expected_branches || jumps != expected_jumps) {
+            std::cerr << name << " expected BrZero/Jmp " << expected_branches << '/'
+                      << expected_jumps << ", got " << branches << '/' << jumps << '\n';
+            ++failures;
+        }
+    }
 
     // 第一个函数有合法的 %0。第二个函数不能沿用它，错误要传到模块。
     IRModule broken;
@@ -102,10 +133,11 @@ void check_results() {
     append(forward, Op::Ret, first);
     check("reference to a later instruction", verify(forward), out_of_range);
 
-    // 当前直线 IR 会先因第一条 ret 提前终结而报错。
+    // 用标签隔开两个返回，确保失败来自引用了不产生值的指令。
     IRFunction no_value;
     append(no_value, Op::Add, one, one);
     append(no_value, Op::Ret, first);
+    append(no_value, Op::Label, label_of(no_value.new_label()));
     append(no_value, Op::Ret, second);
     check("using ret as a result", verify(no_value), invalid);
 }
@@ -134,14 +166,83 @@ void check_unsupported() {
     check("ret L0", verify(returning({.label = LabelId{0}, .kind = OperandKind::Label})), unsupported);
     check("ret &0", verify(returning({.slot = SlotId{0}, .kind = OperandKind::Slot})), unsupported);
 
-    // 全部传立即数，排除 Label / Slot 操作数本身触发的错误。
-    for (const auto op : {Op::LoadSlot, Op::StoreSlot, Op::Label, Op::Jmp, Op::BrZero}) {
+    // 全部传立即数，排除 Slot 操作数本身触发的错误。
+    for (const auto op : {Op::LoadSlot, Op::StoreSlot}) {
         const auto* info = ir_opcode_info(op);
         IRFunction fn;
         append(fn, op, one, info->operand_count == 2 ? immediate(2) : Operand{});
         if (!info->terminator) append(fn, Op::Ret, info->has_result ? first : one);
         check(info->spelling, verify(fn), unsupported);
     }
+}
+
+void check_branches() {
+    // 两条指令可以引用同一前向标签。BrZero 的非零路径顺序执行。
+    IRFunction forward;
+    const auto target = label_of(forward.new_label());
+    append(forward, Op::BrZero, one, target);
+    append(forward, Op::Jmp, target);
+    append(forward, Op::Label, target);
+    append(forward, Op::Ret, one);
+    check("shared forward target", verify(forward));
+
+    IRFunction backward;
+    const auto start = label_of(backward.new_label());
+    append(backward, Op::Label, start);
+    append(backward, Op::Jmp, start);
+    check("backward jump at end", verify(backward));
+    append(backward, Op::Ret, one);
+    check("unlabeled instruction after jmp", verify(backward), invalid);
+
+    IRFunction duplicate;
+    const auto repeated = label_of(duplicate.new_label());
+    append(duplicate, Op::Label, repeated);
+    append(duplicate, Op::Label, repeated);
+    append(duplicate, Op::Ret, one);
+    check("duplicate label", verify(duplicate), invalid);
+
+    IRFunction unused;
+    (void)unused.new_label();
+    append(unused, Op::Ret, one);
+    check("unused label needs no definition", verify(unused));
+
+    IRFunction last;
+    const auto top = label_of(last.new_label());
+    append(last, Op::Label, top);
+    append(last, Op::BrZero, one, top);
+    check("BrZero without fallthrough", verify(last), invalid);
+
+    for (const auto op : {Op::Label, Op::Jmp, Op::BrZero}) {
+        // 为 BrZero 保留合法的非零路径，避免终结指令检查掩盖目标错误。
+        const auto with_target = [op](Operand dest) {
+            IRFunction fn;
+            if (op == Op::BrZero) append(fn, op, one, dest);
+            else append(fn, op, dest);
+            if (op != Op::Jmp) append(fn, Op::Ret, one);
+            return fn;
+        };
+        const std::string name{ir_opcode_info(op)->spelling};
+        check(name + " immediate target", verify(with_target(one)), invalid);
+        auto fn = with_target(label_of(LabelId{0}));
+        check(name + " target out of range", verify(fn), out_of_range);
+        if (op != Op::Label) {
+            (void)fn.new_label();
+            check(name + " target allocated but undefined", verify(fn), invalid);
+        }
+    }
+
+    IRFunction condition;
+    const auto end = label_of(condition.new_label());
+    append(condition, Op::BrZero, first, end);
+    append(condition, Op::Label, end);
+    append(condition, Op::Ret, one);
+    check("BrZero references itself", verify(condition), out_of_range);
+    condition.insts_[0].lhs_kind = OperandKind::Invalid;
+    check("BrZero missing condition", verify(condition), invalid);
+
+    forward.insts_[2].rhs_kind = OperandKind::Immediate;
+    forward.insts_[2].rhs.imm = 123;
+    check("label with extra operand", verify(forward), invalid);
 }
 
 // 以下用例先构造合法 IR，再直接改动压缩后的指令，模拟变换过程写坏数据。
@@ -197,6 +298,7 @@ int main() {
     check_results();
     check_termination();
     check_unsupported();
+    check_branches();
     check_constants();
     check_instruction_shape();
     std::cout << checks << " verifier checks, " << failures << " failures\n";
