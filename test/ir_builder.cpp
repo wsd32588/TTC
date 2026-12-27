@@ -114,7 +114,7 @@ bool check_failures() {
     const auto bad_binary = table.binary(TokenKind::Bang, two, three, ast::int_type);
     if (!root.valid() || !bad_binary.valid()) return false;
     const StmtId children[] = {unit.statements.return_stmt(invalid)};
-    const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children)};
+    const FunctionDecl bad{"main", ast::int_type, 0, 0, unit.statements.compound(children), unit.namespaces.global()};
     if (builder.lower_function(bad)) return false;
 
     // 选择性折叠只允许算术异常回退。遇到非法运算符仍应保留求值器的错误。

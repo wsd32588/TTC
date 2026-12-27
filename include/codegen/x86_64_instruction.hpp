@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/x86_64_registers.hpp"
+#include "ir/id.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,7 @@ enum class OperandMode : std::uint8_t {
     ImmReg, // mov eax, 14
     RegMem, // mov rax, [rbp - 8]
     MemReg, // mov [rbp - 8], rax
+    Label , // jmp .Lf_0
 };
 
 struct MInst {
@@ -96,6 +98,12 @@ struct MInst {
         return {.op = Opcode::name, .mode = OperandMode::MemReg,                    \
                 .dst = base, .src = src, .reserved = displacement};                 \
     }
+#define TTC_INST_Label(name)                            \
+    static constexpr MInst name(LabelId id) noexcept {  \
+        return {.op = Opcode::name,                     \
+                .mode = OperandMode::Label,             \
+                .imm = id.index};                       \
+    }
 #define TTC_INST_Pending(name)
 #define INSTRUCTION(name, str, form) TTC_INST_##form(name)
 #include "codegen/x86_64_instruction.def"
@@ -103,6 +111,7 @@ struct MInst {
 TTC_INST_MemReg(Mov)
 TTC_INST_RegMem(Mov)
 #undef TTC_INST_Pending
+#undef TTC_INST_Label
 #undef TTC_INST_RegMem
 #undef TTC_INST_MemReg
 #undef TTC_INST_Shift

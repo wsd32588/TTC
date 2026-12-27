@@ -1,10 +1,13 @@
 #include "eval/evaluator.hpp"
 
+
 #include "sema/type_view.hpp"
 #include "ast/expr.hpp"
 #include "eval/arithmetic.hpp"
+#include "sema/operand_type.hpp"
 
 namespace eval {
+
 
 template<typename F>
 CodeResult<IntegerValue> dispatch_integer(
@@ -72,6 +75,14 @@ CodeResult<T> eval_binary(
         }
     case TokenKind::Slash:  return div(lhs, rhs);
     case TokenKind::Modulo: return mod(lhs, rhs);
+    case TokenKind::Equal: return CodeResult<T>::Ok(static_cast<T>(lhs == rhs));
+    case TokenKind::Less: return CodeResult<T>::Ok(static_cast<T>(lhs < rhs));
+    case TokenKind::Greater: return CodeResult<T>::Ok(static_cast<T>(lhs > rhs));
+    case TokenKind::LessEqual: return CodeResult<T>::Ok(static_cast<T>(lhs <= rhs));
+    case TokenKind::GreaterEqual: return CodeResult<T>::Ok(static_cast<T>(lhs >= rhs));
+    case TokenKind::NotEqual: return CodeResult<T>::Ok(static_cast<T>(lhs != rhs));
+    case TokenKind::LogicalAnd: return CodeResult<T>::Ok(static_cast<T>(lhs && rhs));
+    case TokenKind::LogicalOr: return CodeResult<T>::Ok(static_cast<T>(lhs || rhs));
     default: return make_error_code(EvalError::InvalidOperator);
     }
 }
@@ -138,6 +149,7 @@ CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexc
     if (!node) return make_error_code(EvalError::NullNode);
     switch (node->kind) {
     case ExprKind::Integer:
+    case ExprKind::DeclRef:
         return CodeResult<bool>::Ok(false);
     case ExprKind::Unary:
     case ExprKind::Binary:
@@ -157,7 +169,7 @@ CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexc
         if (lhs->kind != ExprKind::Integer) return CodeResult<bool>::Ok(false);
     }
 
-    const TypeId type = table.type_of(id);
+    const TypeId type = sema::operand_type(table, *node);
 
     const auto value = lhs
         ? eval_binary(type, node->op, lhs->integer_value, rhs->integer_value)
@@ -177,8 +189,13 @@ CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexc
 }
 
 // 按子节点编号遍历，子树访问完成后再处理父节点。
-CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx,
-                           auto&& finish) noexcept {
+CodeResult<void> run_stack(
+    const ExprTable& table,
+    ExprId root,
+    EvalContext& ctx,
+    auto&& after_lhs,
+    auto&& finish
+) noexcept {
     ctx.work.push_back({root});
     while (!ctx.work.empty()) {
         EvalFrame& frame = ctx.work.back();
@@ -190,6 +207,7 @@ CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx
         case EvalStep::Enter:
             switch (node->kind) {
             case ExprKind::Integer:
+            case ExprKind::DeclRef:
                 break;
             case ExprKind::Unary:
                 frame.step = EvalStep::AfterRhs;
@@ -204,6 +222,11 @@ CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx
             }
             break;
         case EvalStep::AfterLhs:
+            if (after_lhs(id, *node)) {
+                ctx.work.pop_back();
+                continue;
+            }
+
             frame.step = EvalStep::AfterRhs;
             ctx.work.push_back({node->children.rhs});
             continue;
@@ -221,6 +244,7 @@ CodeResult<void> run_stack(const ExprTable& table, ExprId root, EvalContext& ctx
 CodeResult<IntegerValue> eval_expr(const ExprTable& table, ExprId root) noexcept {
     const Expr* node = table.get(root);
     if (!node) return make_error_code(EvalError::NullNode);
+    const TypeId type = sema::operand_type(table, *node);
 
     switch (node->kind) {
     case ExprKind::Integer:
@@ -229,33 +253,53 @@ CodeResult<IntegerValue> eval_expr(const ExprTable& table, ExprId root) noexcept
         );
     case ExprKind::Unary: {
         const IntegerValue rhs = TRY(eval_expr(table, node->children.rhs));
-        return eval_unary(table.type_of(root),node->op, rhs);
+        return eval_unary(type,node->op, rhs);
     }
     case ExprKind::Binary: {
         const auto lhs = TRY(eval_expr(table, node->children.lhs));
+        if (should_short_circuit(node->op, lhs)) {
+            return CodeResult<IntegerValue>::Ok((lhs != 0));
+        }
         const auto rhs = TRY(eval_expr(table, node->children.rhs));
 
-        return eval_binary(table.type_of(root), node->op, lhs, rhs);
+        return eval_binary(type, node->op, lhs, rhs);
+    }
+    case ExprKind::DeclRef: {
+
     }
     }
     return make_error_code(EvalError::InvalidExpression);
 }
 
 CodeResult<IntegerValue> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
-    auto finish = [&](ExprId id, const Expr& node) -> CodeResult<void> {
+    auto finish = [&](ExprId, const Expr& node) -> CodeResult<void> {
+        if (node.kind == ExprKind::DeclRef) {
+            return make_error_code(EvalError::InvalidExpression);
+        }
+        const TypeId type = sema::operand_type(table, node);
         if (node.kind == ExprKind::Integer) {
             ctx.values.push_back(node.integer_value);
         } else if (node.kind == ExprKind::Unary) {
-            ctx.values.back() = TRY(eval_unary(table.type_of(id), node.op, ctx.values.back()));
+            ctx.values.back() = TRY(eval_unary(type, node.op, ctx.values.back()));
         } else {
             const IntegerValue rhs = ctx.values.back();
             ctx.values.pop_back();
-            ctx.values.back() = TRY(eval_binary(table.type_of(id), node.op, ctx.values.back(), rhs));
+            ctx.values.back() = TRY(eval_binary(type, node.op, ctx.values.back(), rhs));
         }
         return CodeResult<void>::Ok();
     };
 
-    auto status = run_stack(table, root, ctx, finish);
+    auto after_lhs = [&](ExprId, const Expr& node) -> bool {
+        const auto lhs = ctx.values.back();
+
+       if (should_short_circuit(node.op, lhs)) {
+            ctx.values.back() = lhs != 0;
+            return true;
+        }
+        return false;
+    };
+
+    auto status = run_stack(table, root, ctx, after_lhs, finish);
     auto result = status ? CodeResult<IntegerValue>::Ok(ctx.values.back())
                          : CodeResult<IntegerValue>::Err(status.error());
     ctx.clear();
@@ -277,7 +321,12 @@ CodeResult<bool> fold_expr(ExprTable& table, ExprId root, EvalContext& ctx) noex
             changed |= TRY(try_fold_node(table, id, ctx.mode));
             return CodeResult<void>::Ok();
         };
-        auto status = run_stack(table, root, ctx, finish);
+        auto after_lhs = [&](ExprId id, const Expr&) -> bool {
+            const bool folded = table.try_fold_short_circuit(id);
+            changed |= folded;
+            return folded;
+        };
+        auto status = run_stack(table, root, ctx, after_lhs, finish);
         ctx.clear();
         if (!status) return status.error();
     }

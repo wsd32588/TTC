@@ -15,6 +15,11 @@ IROPCODE(StoreSlot, store,     2,   false,  false,  false)  // local[rhs] = lhs
 IROPCODE(CmpEq,     equ,       2,   true,   true,   false)
 IROPCODE(CmpLt,     lt,        2,   true,   false,  false)
 
+IROPCODE(CmpNe,     ne,        2,  true,    true,   false)
+IROPCODE(CmpLe,     le,        2,  true,    false,  false)
+IROPCODE(CmpGt,     gt,        2,  true,    false,  false)
+IROPCODE(CmpGe,     ge,        2,  true,    false,  false)
+
 IROPCODE(Label,     label,     1,   false,  false,  false)  // lhs 定义块入口
 IROPCODE(Jmp,       jmp,       1,   false,  false,  true)   // 跳到 lhs
 IROPCODE(BrZero,    zero,      2,   false,  false,  true)   // lhs 为零时跳到 rhs，否则顺序进入下一块

@@ -49,7 +49,7 @@ Token Lexer::scan_identifier_or_keyword() noexcept {
     }
     std::size_t len = pos_ - start;
     std::string_view text = source_.substr(start, len);
-    return Token{lookup_keyword(text), start, len};
+    return Token{lookup_keyword(text, language_), start, len};
 }
 
 Token Lexer::scan_number() noexcept {

@@ -1,4 +1,4 @@
-#include "source_file.hpp"
+#include "lib/source_file.hpp"
 
 #include <algorithm>
 #include <cassert>

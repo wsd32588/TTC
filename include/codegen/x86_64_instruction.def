@@ -17,6 +17,10 @@ INSTRUCTION(Movzx, "movzx", RegReg)
 INSTRUCTION(Push,  "push",  Reg)
 INSTRUCTION(Pop,   "pop",   Reg)
 INSTRUCTION(Ret,   "ret",   None)
+INSTRUCTION(Setb,  "setb",  Reg)
+INSTRUCTION(Setbe, "setbe", Reg)
+INSTRUCTION(Seta,  "seta",  Reg)
+INSTRUCTION(Setae, "setae", Reg)
 
 INSTRUCTION(Cmp,   "cmp",   RegReg)
 INSTRUCTION(Setne, "setne", Reg)  // !=
@@ -32,9 +36,9 @@ INSTRUCTION(Shl,   "shl",   Shift)  // <<
 INSTRUCTION(Sar,   "sar",   Shift)  // >>（有符号算术右移，移位寄存器固定用 cl）
 INSTRUCTION(Shr,   "shr",   Shift)  // >>（无符号逻辑右移）
 
-INSTRUCTION(Jmp,   "jmp",   Pending)  // 无条件跳转
-INSTRUCTION(Je,    "je",    Pending)  // 等于 / 结果为 0 时跳转（等价于 jz）
-INSTRUCTION(Jne,   "jne",   Pending)  // 不等于 / 结果非 0 时跳转（等价于 jnz）
+INSTRUCTION(Jmp,   "jmp",   Label)  // 无条件跳转
+INSTRUCTION(Je,    "je",    Label)  // 等于 / 结果为 0 时跳转（等价于 jz）
+INSTRUCTION(Jne,   "jne",   Label)  // 不等于 / 结果非 0 时跳转（等价于 jnz）
 
 INSTRUCTION(Lea,   "lea",   Pending)  // 取局部变量/全局变量地址（如 lea rax, [rbp - 8]）
 INSTRUCTION(Call,  "call",  Pending)  // 函数调用

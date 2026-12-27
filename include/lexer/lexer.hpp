@@ -1,6 +1,7 @@
 #pragma once
 
 #include "token.hpp"
+#include "lib/language.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -8,14 +9,18 @@
 
 class Lexer {
 public:
-    explicit constexpr Lexer(std::string_view source) :
-        source_(source){};
+    explicit constexpr Lexer(
+        std::string_view source,
+        Language language = Language::C
+    ) :
+        source_(source), language_(language){}
     Token next_token() noexcept;
     Token peek_next_token() noexcept;
 private:
     std::string_view source_;
     std::size_t pos_{};
     std::optional<Token> lookahead_;
+    Language language_;
 
     char advance() noexcept { return source_[pos_++]; }
     [[nodiscard]] bool is_at_end() const noexcept { return pos_ >= source_.size(); }

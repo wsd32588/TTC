@@ -1,6 +1,6 @@
 #pragma once
 
-#include "diagnostic.hpp"
+#include "lib/diagnostic.hpp"
 
 #include <concepts>
 #include <functional>
@@ -84,12 +84,12 @@ public:
     }
 
     constexpr Result(ErrorTag error) noexcept (std::is_nothrow_move_constructible_v<ErrorTag>)
-    : data_(std::in_place_index<1>, std::move(error)) {};
+    : data_(std::in_place_index<1>, std::move(error)) {}
 
     constexpr bool is_ok() const noexcept { return data_.index() == 0; }
     constexpr explicit operator bool() const noexcept { return is_ok(); }
-    constexpr void value() const noexcept {(void)std::get<0>(data_); };
-    constexpr const ErrorTag& error() const& noexcept { return std::get<1>(data_); }
+    constexpr void value() const noexcept {(void)std::get<0>(data_); }
+    const constexpr ErrorTag& error() const& noexcept {return std::get<1>(data_); }
     constexpr ErrorTag&& error() && noexcept {return std::get<1>(std::move(data_)); }
 private:
     constexpr Result(std::in_place_index_t<0>) noexcept

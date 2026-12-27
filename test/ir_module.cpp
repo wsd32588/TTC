@@ -114,7 +114,7 @@ bool check_late_failure() {
     const auto one = unit.expressions.integer(1, ast::int_type);
     const StmtId good[] = {unit.statements.return_stmt(one)};
     const auto first = unit.functions.add_function(
-        "first", ast::int_type, {}, unit.statements.compound(good));
+        "first", ast::int_type, {}, unit.statements.compound(good), unit.namespaces.global());
     if (!first.valid()) return false;
 
     // 先证明前缀能成功。再给第二个函数放入当前 IR 不支持的一元 *。
@@ -122,7 +122,7 @@ bool check_late_failure() {
     const auto unsupported = unit.expressions.unary(TokenKind::Star, one, ast::int_type);
     const StmtId bad[] = {unit.statements.return_stmt(unsupported)};
     const auto second = unit.functions.add_function(
-        "second", ast::int_type, {}, unit.statements.compound(bad));
+        "second", ast::int_type, {}, unit.statements.compound(bad), unit.namespaces.global());
     if (!unsupported.valid() || !second.valid()) return false;
 
     const auto result = IRBuilder(unit).lower_module();

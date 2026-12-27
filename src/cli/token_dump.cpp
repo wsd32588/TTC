@@ -1,15 +1,15 @@
 #include "actions.hpp"
 
 #include "lexer/lexer.hpp"
-#include "source_file.hpp"
+#include "lib/source_file.hpp"
 
 #include <iomanip>
 #include <ostream>
 
 namespace cli {
-bool dump_tokens(const SourceFile& source, std::ostream& output, std::ostream& diagnostics) {
+bool dump_tokens(const SourceFile& source, std::ostream& output, std::ostream& diagnostics, Language language) {
     const auto text = source.text();
-    Lexer lexer(text);
+    Lexer lexer(text, language);
     bool had_error = false;
 
     for (;;) {

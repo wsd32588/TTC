@@ -1,7 +1,7 @@
 #include "options.hpp"
 
 #include "lib/relation/relation.hpp"
-#include "unsupported.hpp"
+#include "lib/unsupported.hpp"
 
 #include <iomanip>
 #include <ostream>
@@ -77,7 +77,7 @@ constexpr std::string_view stage_name(Stage stage) {
 } // namespace
 
 void print_usage(std::ostream& out) {
-    out << "usage: ttc [action] <source-file>\n"
+    out << "usage: ttc [-x c|c++] [action] <source-file>\n"
            "       ttc --help\n";
 }
 
@@ -103,7 +103,13 @@ CodeResult<Options> parse_options(int argc, char** argv, std::ostream& diagnosti
     const auto invalid = std::make_error_code(std::errc::invalid_argument);
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
-        if (arg.starts_with('-')) {
+        if (arg == "-x") {
+            if (++i >= argc) return invalid;
+            const std::string_view lang = argv[i];
+            if (lang == "c") options.language = Language::C;
+            else if (lang == "c++") options.language = Language::CXX;
+            else return invalid;
+        } else if (arg.starts_with('-')) {
             const auto* info = action_by_spelling.get(arg);
             if (!info) {
                 diagnostics << "ttc: error: unknown option " << arg << '\n';

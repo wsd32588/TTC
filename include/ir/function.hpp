@@ -4,8 +4,9 @@
 
 #include <cassert>
 #include <cstdint>
-#include <memory_resource>
+
 #include <span>
+#include <vector>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -126,7 +127,46 @@ public:
         return return_type_;
     }
     std::span<const TypeId> param_types() const noexcept {
-        return param_types_;
+        return std::span<const TypeId>{slot_types_}
+            .first(param_count_);
+    }
+    [[nodiscard]]
+    SlotId add_local(TypeId type) {
+        if (!type.valid() || slot_types_.size() >= SlotId::invalid) {
+            return {};
+        }
+
+        const SlotId id{
+            static_cast<std::uint32_t>(slot_types_.size())
+        };
+
+        slot_types_.push_back(type);
+        return id;
+    }
+
+    [[nodiscard]]
+    std::size_t slot_count() const noexcept {
+        return slot_types_.size();
+    }
+
+    [[nodiscard]]
+    TypeId slot_type(SlotId id) const noexcept {
+        if (id.index >= slot_types_.size()) {
+            return {};
+        }
+        return slot_types_[id.index];
+    }
+
+    [[nodiscard]] LabelId new_label() noexcept {
+        if (label_count_ == LabelId::invalid) {
+            return {};
+        }
+
+        return LabelId(label_count_++);
+    }
+
+    [[nodiscard]] std::uint32_t label_count() const noexcept {
+        return label_count_;
     }
 
     size_t consts_size() const noexcept{
@@ -139,7 +179,8 @@ public:
     ) {
         func_name = name;
         return_type_ = return_type;
-        param_types_.assign(params.begin(), params.end());
+        param_count_ = static_cast<std::uint32_t>(params.size());
+        slot_types_.assign(params.begin(), params.end());
     }
 
 private:
@@ -155,7 +196,9 @@ private:
 
     std::pmr::vector<IRInst> insts_;
     std::pmr::vector<IntegerValue> consts_;
-    std::pmr::vector<TypeId> param_types_;
-    std::string_view func_name;
+    std::pmr::vector<TypeId> slot_types_;
+    std::uint32_t param_count_{};
+    std::uint32_t label_count_{};
+    std::string func_name;
     TypeId return_type_;
 };

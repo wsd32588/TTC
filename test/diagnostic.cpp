@@ -1,8 +1,8 @@
-#include "enum_name.hpp"
+#include "lib/enum_name.hpp"
 #include "ir/instruction.hpp"
 #include "lexer/token.hpp"
 #include "parser/parser_error.hpp"
-#include "unsupported.hpp"
+#include "lib/unsupported.hpp"
 
 #include <sstream>
 #include <string_view>

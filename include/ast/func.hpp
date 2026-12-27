@@ -10,17 +10,13 @@
 #include <vector>
 
 // 名字借用 Token 的文本，源码和预处理器的存储需要在读取 AST 时仍然有效。
-struct Param {
-    std::string_view name;
-    TypeId type;
-};
-
 struct FunctionDecl {
     std::string_view name;
     TypeId return_type;
     std::uint32_t param_offset;
     std::uint32_t param_count;
     StmtId body;  // 指向 StmtTable 中的 Compound 节点
+    NamespaceId namespace_id;
 };
 
 class FuncTable {
@@ -32,8 +28,9 @@ public:
     [[nodiscard]] FuncDeclId add_function(
         std::string_view name,
         TypeId return_type,
-        std::span<const Param> params,
-        StmtId body
+        std::span<const VarDeclId> params,
+        StmtId body,
+        NamespaceId namespace_id
     ) {
         constexpr auto max = std::numeric_limits<std::uint32_t>::max();
         if (!return_type.valid() || !body.valid()) return {};
@@ -51,6 +48,7 @@ public:
             .param_offset = offset,
             .param_count = static_cast<std::uint32_t>(params.size()),
             .body = body,
+            .namespace_id = namespace_id
         });
         return id;
     }
@@ -59,14 +57,14 @@ public:
         return id.index < functions_.size() ? &functions_[id.index] : nullptr;
     }
 
-    [[nodiscard]] std::span<const Param> params(FunctionDecl decl) const noexcept {
-        return std::span<const Param>{params_}.subspan(decl.param_offset, decl.param_count);
+    [[nodiscard]] std::span<const VarDeclId> params(FunctionDecl decl) const noexcept {
+        return std::span<const VarDeclId>{params_}.subspan(decl.param_offset, decl.param_count);
     }
 
-    [[nodiscard]] std::span<const Param> params(FuncDeclId id) const noexcept {
+    [[nodiscard]] std::span<const VarDeclId> params(FuncDeclId id) const noexcept {
         const FunctionDecl* fn = get(id);
         if (!fn) return {};
-        return std::span<const Param>{params_}.subspan(fn->param_offset, fn->param_count);
+        return std::span<const VarDeclId>{params_}.subspan(fn->param_offset, fn->param_count);
     }
 
     [[nodiscard]] std::span<const FunctionDecl> top_level() const noexcept {
@@ -75,5 +73,5 @@ public:
 
 private:
     std::pmr::vector<FunctionDecl> functions_;
-    std::pmr::vector<Param> params_;
+    std::pmr::vector<VarDeclId> params_;
 };

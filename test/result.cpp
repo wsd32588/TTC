@@ -1,4 +1,4 @@
-#include "result.hpp"
+#include "lib/result.hpp"
 
 #include <cassert>
 #include <memory>
@@ -6,7 +6,7 @@
 #include <system_error>
 
 namespace {
-enum class Error { MissingOperand, MissingSemicolon };
+enum class Error : std::int8_t { MissingOperand, MissingSemicolon };
 using PointerResult = Result<Error, int*>;
 using NumberResult = Result<Error, int>;
 using VoidResult = Result<Error, void>;

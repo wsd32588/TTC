@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ast/id.hpp"
-#include "integer_value.hpp"
+#include "lib/integer_value.hpp"
 #include "lexer/token.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +12,7 @@ enum class ExprKind : std::uint8_t {
     Integer,
     Binary,
     Unary,
+    DeclRef,
 };
 
 struct Expr {
@@ -24,11 +25,21 @@ struct Expr {
     union {
         IntegerValue integer_value;
         Children children;
+        VarDeclId declaration;
     };
     ExprId first;  // 连续后序区间的起点。无效时必须沿子节点编号遍历。
     ExprKind kind;
     TokenKind op = TokenKind::Invalid;
 };
+
+constexpr bool should_short_circuit(
+    TokenKind op,
+    IntegerValue lhs
+) noexcept {
+    return (op == TokenKind::LogicalAnd && lhs == 0) ||
+           (op == TokenKind::LogicalOr && lhs != 0);
+}
+
 
 // 编号只在所属表内有效。追加可能使借用的指针失效，但不会改变已有编号。
 class ExprTable {
@@ -52,6 +63,16 @@ public:
         return append(Expr{.integer_value = value, .first = next_id(), .kind = ExprKind::Integer}, type);
     }
 
+    [[nodiscard]] ExprId decl_ref(
+        VarDeclId declaration,
+        TypeId type
+    ) {
+        if (!declaration.valid() || !type.valid()) {
+            return {};
+        }
+        return append(Expr{.declaration = declaration, .first = next_id(), .kind = ExprKind::DeclRef}, type);
+    }
+
     [[nodiscard]] ExprId unary(TokenKind op, ExprId rhs, TypeId type) {
         const Expr* right = get(rhs);
         if (!right) return {};
@@ -66,17 +87,50 @@ public:
 
         // 只有 [左子树][右子树][父节点] 紧邻时，整段才可以顺序扫描。
         ExprId first;
-        if (right->first.valid() && lhs.index + 1 == right->first.index && rhs.index + 1 == size()) {
+
+        // 是否可能短路
+        const bool short_circuit =
+            op == TokenKind::LogicalAnd ||
+            op == TokenKind::LogicalOr;
+
+        if (!short_circuit &&
+            right->first.valid() &&
+            lhs.index + 1 == right->first.index &&
+            rhs.index + 1 == size()) {
             first = left->first;
         }
         return append(Expr{.children = {lhs, rhs}, .first = first, .kind = ExprKind::Binary, .op = op}, type);
+    }
+
+    [[nodiscard]] bool try_fold_short_circuit(ExprId id) noexcept {
+        const Expr* node = get(id);
+        if (!node || node->kind != ExprKind::Binary) return false;
+
+        const Expr* lhs = get(node->children.lhs);
+        if (!lhs || lhs->kind != ExprKind::Integer) return false;
+
+        if (!should_short_circuit(node->op, lhs->integer_value)) {
+            return false;
+        }
+
+        nodes_[id.index] = Expr{
+            .integer_value = lhs->integer_value != 0,
+            .first = id,
+            .kind = ExprKind::Integer
+        };
+
+        return true;
     }
 
     // 只能自底向上归约。祖先的扫描区间内可以留下旧整数，不能留下已不可达的运算。
     [[nodiscard]] bool replace_with_integer(ExprId id, IntegerValue value) noexcept {
         const Expr* node = get(id);
         if (!node) return false;
-        if (node->kind != ExprKind::Integer) {
+        if (node->kind == ExprKind::DeclRef) {
+            return false;
+        }
+        if (node->kind == ExprKind::Unary ||
+            node->kind == ExprKind::Binary) {
             if (nodes_[node->children.rhs.index].kind != ExprKind::Integer) return false;
             if (node->kind == ExprKind::Binary &&
                 nodes_[node->children.lhs.index].kind != ExprKind::Integer) return false;

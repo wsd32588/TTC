@@ -1,6 +1,6 @@
 #include "preprocessor/preprocessor.hpp"
 
-#include "arena.hpp"
+#include "lib/arena.hpp"
 
 #include <span>
 #include <string>
@@ -12,8 +12,8 @@ struct HideNode {
     const HideNode* next{nullptr};
 };
 
-Preprocessor::Preprocessor(Arena& arena, FileTable& files)
-    : arena_(arena), files_(files) {
+Preprocessor::Preprocessor(Arena& arena, FileTable& files, Language language)
+    : arena_(arena), files_(files), language_(language) {
 #define BUILTIN_MACRO(id, spelling) \
     macros_.emplace(spelling, MacroDef{.name = spelling, .builtin = BuiltinMacro::id});
 #include "def/builtin_macros.def"
@@ -26,12 +26,11 @@ bool Preprocessor::make_macro(const PPToken& name) {
     std::vector<std::string_view> params;
     bool is_function_like = false;
 
-    int deepth = 0;
     const PPToken first = peek_next_pp_token();
     if (first.text == "(" && (name.text.size() + name.offset) == first.offset) {
+        int depth = 1;
         is_function_like = true;
-        deepth++;
-        while (deepth != 0) {
+        while (depth != 0) {
             lexer_->next_token();
             PPToken param = peek_next_pp_token();
             if (param.kind == TokenKind::End || param.line != name.line) {
@@ -39,11 +38,14 @@ bool Preprocessor::make_macro(const PPToken& name) {
             }
             if (param.kind == TokenKind::RParen) {
                 lexer_->next_token();  // 消费 ')'
-                deepth--;
-                break;                 // 跳过下面的 push_back
+                depth--;
+                if (depth == 0) {
+                    break;                 // 跳过下面的 push_back
+                }
             }
 
             if (param.kind == TokenKind::Comma) {
+                
                 continue;
             }
             params.push_back(param.text);
@@ -175,7 +177,9 @@ bool Preprocessor::try_expand_macro(PPToken& token) {
     return true;
 }
 
-PPToken Preprocessor::synthesize_builtin(BuiltinMacro kind, PPToken token) {
+PPToken Preprocessor::synthesize_builtin(
+    const BuiltinMacro kind, PPToken token
+)const{
     if (kind == BuiltinMacro::Line) {
         token.kind = TokenKind::Integer;
         token.text = arena_.copy_string(std::to_string(token.line));

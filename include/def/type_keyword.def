@@ -1,0 +1,5 @@
+TYPE_KEYWORD(KwInt,    "int",    int_type)
+TYPE_KEYWORD(KwVoid,   "void",   void_type)
+TYPE_KEYWORD(KwChar,   "char",   char_type)
+TYPE_KEYWORD(KwFloat,  "float",  float_type)
+TYPE_KEYWORD(KwDouble, "double", double_type)

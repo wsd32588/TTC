@@ -1,9 +1,13 @@
 #include "ir/verify.hpp"
 #include "ir/ir_builder.hpp"
 #include "parser/parser.hpp"
+#include "ast/builtin_type.hpp"
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -36,8 +40,9 @@ void check(std::string_view name, const CodeResult<void>& result, std::errc expe
 }
 
 // 构造用例时若 append 失败，不能把后续空函数的错误当成验证成功。
-void append(IRFunction& fn, Op op, Operand lhs = {}, Operand rhs = {}) {
-    if (!fn.append(op, lhs, rhs).valid()) {
+void append(IRFunction& fn, Op op, Operand lhs = {}, Operand rhs = {},
+            IRIntType int_type = IRIntType::I64) {
+    if (!fn.append(op, lhs, rhs, int_type).valid()) {
         std::cerr << "Failed to append test opcode " << static_cast<int>(op) << '\n';
         std::exit(EXIT_FAILURE);
     }
@@ -165,15 +170,6 @@ void check_termination() {
 void check_unsupported() {
     check("ret L0", verify(returning({.label = LabelId{0}, .kind = OperandKind::Label})), unsupported);
     check("ret &0", verify(returning({.slot = SlotId{0}, .kind = OperandKind::Slot})), unsupported);
-
-    // 全部传立即数，排除 Slot 操作数本身触发的错误。
-    for (const auto op : {Op::LoadSlot, Op::StoreSlot}) {
-        const auto* info = ir_opcode_info(op);
-        IRFunction fn;
-        append(fn, op, one, info->operand_count == 2 ? immediate(2) : Operand{});
-        if (!info->terminator) append(fn, Op::Ret, info->has_result ? first : one);
-        check(info->spelling, verify(fn), unsupported);
-    }
 }
 
 void check_branches() {
@@ -291,6 +287,116 @@ void check_instruction_shape() {
     ret.rhs_kind = OperandKind::Invalid;
     check("ret_void with lhs", verify(unary), invalid);
 }
+
+IRFunction load_function(
+    std::span<const TypeId> params,
+    SlotId slot,
+    IRIntType int_type
+) {
+    IRFunction fn;
+    fn.set_signature("load", ast::int_type, params);
+    append(fn, Op::LoadSlot, slot_of(slot), {}, int_type);
+    append(fn, Op::Ret, first);
+    return fn;
+}
+
+void check_load_slot() {
+    const TypeId params[] = {
+        ast::int_type,
+        ast::unsigned_int_type,
+        ast::long_long_type,
+        ast::unsigned_long_long_type,
+    };
+    const IRIntType matching[] = {
+        IRIntType::I32,
+        IRIntType::U32,
+        IRIntType::I64,
+        IRIntType::U64,
+    };
+    constexpr std::string_view matching_names[] = {
+        "LoadSlot int -> I32",
+        "LoadSlot unsigned int -> U32",
+        "LoadSlot long long -> I64",
+        "LoadSlot unsigned long long -> U64",
+    };
+    for (std::size_t i = 0; i < std::size(params); ++i) {
+        const auto fn = load_function(
+            params, SlotId{static_cast<std::uint32_t>(i)}, matching[i]);
+        check(matching_names[i], verify(fn));
+    }
+
+    const struct {
+        std::size_t slot;
+        IRIntType int_type;
+        std::string_view name;
+    } mismatches[] = {
+        {0, IRIntType::I64, "LoadSlot int width mismatch"},
+        {0, IRIntType::U32, "LoadSlot int signedness mismatch"},
+        {0, IRIntType::U64, "LoadSlot int width and signedness mismatch"},
+        {1, IRIntType::I32, "LoadSlot unsigned int signedness mismatch"},
+        {2, IRIntType::U64, "LoadSlot long long signedness mismatch"},
+        {3, IRIntType::I64, "LoadSlot unsigned long long signedness mismatch"},
+    };
+    for (const auto& mismatch : mismatches) {
+        const auto fn = load_function(
+            params,
+            SlotId{static_cast<std::uint32_t>(mismatch.slot)},
+            mismatch.int_type);
+        check(mismatch.name, verify(fn), invalid);
+    }
+
+    const SlotId out_of_range_slots[] = {
+        SlotId{4},
+        SlotId{5},
+        SlotId{},
+    };
+    constexpr std::string_view out_of_range_names[] = {
+        "LoadSlot slot equals parameter count",
+        "LoadSlot slot beyond parameter count",
+        "LoadSlot invalid slot id",
+    };
+    for (std::size_t i = 0; i < std::size(out_of_range_slots); ++i) {
+        const auto fn = load_function(
+            params, out_of_range_slots[i], IRIntType::I32);
+        check(out_of_range_names[i], verify(fn), out_of_range);
+    }
+
+    IRFunction empty_signature;
+    append(empty_signature, Op::LoadSlot, slot_of(SlotId{0}), {}, IRIntType::I32);
+    append(empty_signature, Op::Ret, first);
+    check("LoadSlot with empty parameter list",
+          verify(empty_signature), out_of_range);
+
+    const struct {
+        Operand operand;
+        std::string_view name;
+    } wrong_operands[] = {
+        {one, "LoadSlot immediate operand"},
+        {first, "LoadSlot result operand"},
+        {{.label = LabelId{0}, .kind = OperandKind::Label},
+         "LoadSlot label operand"},
+    };
+    for (const auto& wrong : wrong_operands) {
+        IRFunction fn;
+        fn.set_signature("load", ast::int_type, params);
+        append(fn, Op::LoadSlot, wrong.operand);
+        append(fn, Op::Ret, first);
+        check(wrong.name, verify(fn), invalid);
+    }
+
+    auto invalid_kind = load_function(params, SlotId{0}, IRIntType::I32);
+    invalid_kind.insts_[0].lhs_kind = OperandKind::Invalid;
+    check("LoadSlot invalid operand kind", verify(invalid_kind), invalid);
+
+    auto constant_kind = load_function(params, SlotId{0}, IRIntType::I32);
+    constant_kind.insts_[0].lhs_kind = OperandKind::Constant;
+    check("LoadSlot constant operand kind", verify(constant_kind), invalid);
+
+    auto extra_rhs = load_function(params, SlotId{0}, IRIntType::I32);
+    extra_rhs.insts_[0].rhs_kind = OperandKind::Immediate;
+    extra_rhs.insts_[0].rhs.imm = 1;
+    check("LoadSlot with rhs operand", verify(extra_rhs), invalid);
+}
 } // namespace
 
 int main() {
@@ -301,6 +407,7 @@ int main() {
     check_branches();
     check_constants();
     check_instruction_shape();
+    check_load_slot();
     std::cout << checks << " verifier checks, " << failures << " failures\n";
     return failures != 0;
 }

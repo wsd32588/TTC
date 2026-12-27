@@ -1,5 +1,5 @@
 #pragma once
-#include "result.hpp"
+#include "lib/result.hpp"
 
 class IRFunction;
 class IRModule;

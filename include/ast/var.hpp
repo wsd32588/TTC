@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ast/id.hpp"
-#include "indexed_vector.hpp"
+#include "lib/indexed_vector.hpp"
 
 #include <cstdint>
 #include <memory_resource>

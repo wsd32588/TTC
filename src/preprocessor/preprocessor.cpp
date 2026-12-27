@@ -1,6 +1,6 @@
 #include "preprocessor/preprocessor.hpp"
 
-#include "source_file.hpp"
+#include "lib/source_file.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -20,7 +20,7 @@ bool Preprocessor::open_main_file(
     }
 
     current_file_ = file;
-    lexer_.emplace(file->text());
+    lexer_.emplace(file->text(), language_);
     last_source_line_ = 0;
     std::erase_if(macros_, [](const auto& entry) {
         return entry.second.builtin == BuiltinMacro::None;
@@ -49,7 +49,7 @@ bool Preprocessor::handle_directive(const PPToken& hash) {
 }
 
 // 输出当前位置的token
-PPToken Preprocessor::to_pp_token(Token raw) const noexcept {
+PPToken Preprocessor::to_pp_token(const Token& raw) const noexcept {
     const auto position = current_file_->position_at(raw.offset);
     return {
         .kind = raw.kind,
@@ -135,7 +135,7 @@ bool Preprocessor::push_file(
     }
 
     current_file_ = source;
-    lexer_.emplace(source->text());
+    lexer_.emplace(source->text(), language_);
 
     return true;
 }

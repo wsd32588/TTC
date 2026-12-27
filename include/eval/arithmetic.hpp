@@ -2,7 +2,7 @@
 
 #include "eval_error.hpp"
 
-#include "integer_value.hpp"
+#include "lib/integer_value.hpp"
 #include <concepts>
 #include <limits>
 #include <type_traits>

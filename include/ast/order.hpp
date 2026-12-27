@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ast/expr.hpp"
-#include "result.hpp"
+#include "lib/result.hpp"
 
 #include <concepts>
 #include <cstdint>
@@ -68,7 +68,8 @@ CodeResult<void> traverse_ast(const ExprTable& table, ExprId root, F&& visitor) 
             break;
         case VisitEvent::Between:
             frame.event = VisitEvent::Leave;
-            if (node->kind != ExprKind::Integer) child = node->children.rhs;
+            if (node->kind == ExprKind::Unary ||
+                node->kind == ExprKind::Binary) child = node->children.rhs;
             break;
         case VisitEvent::Leave:
             work.pop_back();

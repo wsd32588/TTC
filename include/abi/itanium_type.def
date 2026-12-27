@@ -1,0 +1,4 @@
+ABI_TYPE(int_type,           'i')
+ABI_TYPE(void_type,          'v')
+ABI_TYPE(char_type,          'c')
+ABI_TYPE(unsigned_int_type,  'j')

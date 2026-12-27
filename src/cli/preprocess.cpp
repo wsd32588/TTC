@@ -1,6 +1,6 @@
 #include "actions.hpp"
 
-#include "arena.hpp"
+#include "lib/arena.hpp"
 #include "preprocessor/preprocessor.hpp"
 
 #include <cstdint>
@@ -9,15 +9,18 @@
 #include <string>
 
 namespace cli {
-bool write_preprocessed_source(FileTable& files, std::string_view path,
-                               std::ostream& output, std::ostream& diagnostics) {
+bool write_preprocessed_source(
+    FileTable& files, std::string_view path,
+    std::ostream& output, std::ostream& diagnostics,
+    Language language
+) {
     Arena arena;
-    Preprocessor preprocessor(arena, files);
+    Preprocessor preprocessor(arena, files, language);
     if (!preprocessor.open_main_file(path)) {
         diagnostics << path << ": error: cannot open source for preprocessing\n";
         return false;
     }
-
+    
     std::string text;
     std::uint32_t previous_line = 0;
     for (;;) {

@@ -1,0 +1,7 @@
+// diagnostic_kind.def
+
+DIAGNOSTIC(Fatal,   "fatal error", "\x1b[1;31m")
+DIAGNOSTIC(Error,   "error",       "\x1b[1;31m")
+DIAGNOSTIC(Warning, "warning",     "\x1b[1;33m")
+DIAGNOSTIC(Note,    "note",        "\x1b[1;36m")
+DIAGNOSTIC(Help,    "help",        "\x1b[1;32m")

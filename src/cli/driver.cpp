@@ -1,7 +1,7 @@
 #include "driver.hpp"
 #include "options.hpp"
 #include "actions.hpp"
-#include "source_file.hpp"
+#include "lib/source_file.hpp"
 
 #include <fstream>
 #include <ostream>
@@ -56,17 +56,20 @@ int run(int argc, char** argv, std::ostream& output, std::ostream& diagnostics) 
     if (!source) return 1;
 
     bool ok = false;
+    const Language language = options.language.value_or(
+        detect_language(source->path())
+    );
     switch (options.stop_after) {
     case Stage::Lexer:
-        ok = dump_tokens(*source, output, diagnostics);
+        ok = dump_tokens(*source, output, diagnostics, language);
         break;
     case Stage::Preprocessor:
-        ok = write_preprocessed_source(files, source->path(), output, diagnostics);
+        ok = write_preprocessed_source(files, source->path(), output, diagnostics, language);
         break;
     case Stage::IR:
     case Stage::Assembly:
         ok = write_ir_or_assembly(options.stop_after, files, source->path(),
-                                  output, diagnostics);
+                                  output, diagnostics, language);
         break;
     default:
         diagnostics << "ttc: error: no handler for selected stage\n";

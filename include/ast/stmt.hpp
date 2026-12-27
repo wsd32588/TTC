@@ -11,6 +11,26 @@ enum class StmtKind : std::int8_t {
     Return,
     Expression,
     Compound,
+    Declaration,
+    If,
+};
+
+struct IfStmt {
+    ExprId condition;
+    StmtId then_branch;
+    StmtId else_branch;
+};
+
+struct ForStmt {
+    StmtId init;
+    ExprId condition;
+    ExprId increment;
+    StmtId body;
+};
+
+struct DeclStmt {
+    VarDeclId declaration;
+    ExprId initializer;
 };
 
 struct StmtRange {
@@ -25,6 +45,8 @@ struct Stmt {
     union{
         ExprId expr;
         StmtRange body;
+        DeclStmt decl;
+        IfStmt if_data;
     };
 };
 
@@ -71,6 +93,43 @@ public:
                 .offset = offset,
                 .count = count,
             },
+        });
+    }
+
+    [[nodiscard]] StmtId if_stmt(
+        ExprId condition,
+        StmtId then_branch,
+        StmtId else_branch = {}
+    ) {
+        if (!condition.valid() || !get(then_branch)) {
+            return {};
+        }
+
+        if (else_branch.valid() && !get(else_branch)) {
+            return {};
+        }
+
+        return append({
+            .kind = StmtKind::If,
+            .if_data = {
+                .condition = condition,
+                .then_branch = then_branch,
+                .else_branch = else_branch
+            }
+        });
+    }
+
+    [[nodiscard]]
+    StmtId declaration(
+        VarDeclId id,
+        ExprId initializer
+    ) {
+        return append(Stmt{
+            .kind = StmtKind::Declaration,
+            .decl{
+                .declaration = id,
+                .initializer = initializer
+            } 
         });
     }
 

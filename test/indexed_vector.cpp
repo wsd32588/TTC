@@ -1,5 +1,5 @@
 #include "ast/var.hpp"
-#include "indexed_vector.hpp"
+#include "lib/indexed_vector.hpp"
 
 #include <concepts>
 #include <cstdint>

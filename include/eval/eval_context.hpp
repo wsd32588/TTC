@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ast/id.hpp"
-#include "integer_value.hpp"
+#include "lib/integer_value.hpp"
 
 #include <cstdint>
 #include <memory_resource>

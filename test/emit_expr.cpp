@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
         std::cerr << module.error().message() << '\n';
         return 1;
     }
-    codegen::x86_64 backend(unit, std::cout);
+    codegen::x86_64 backend(std::cout);
     const auto result = backend.generate(module.value());
     if (!result) std::cerr << result.error().message() << '\n';
     return result ? 0 : 1;

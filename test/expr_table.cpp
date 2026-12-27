@@ -24,7 +24,7 @@ bool ids_and_visitors() {
     const ExprId sum = table.binary(TokenKind::Plus, zero, one, ast::int_type);
     // 相同的值可以有不同的类型，扩容后仍应按各自的 ExprId 取回。
     const ExprId long_zero = table.integer(0, ast::long_type);
-    for (int i = 0; i < 4096; ++i) {
+    for (IntegerValue i = 0; i < 4096; ++i) {
         if (!table.integer(i, ast::int_type).valid()) return false;
     }
     if (table.type_of(zero) != ast::int_type || table.type_of(long_zero) != ast::long_type)

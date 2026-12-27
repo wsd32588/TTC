@@ -1,9 +1,11 @@
 #pragma once
 
-#include "result.hpp"
+#include "lib/language.hpp"
+#include "lib/result.hpp"
 
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
 
 namespace cli {
 enum class Stage : std::uint8_t {
@@ -13,6 +15,7 @@ enum class Stage : std::uint8_t {
 struct Options {
     Stage stop_after = Stage::Lexer;
     const char* input = nullptr;
+    std::optional<Language> language;
 };
 
 CodeResult<Options> parse_options(int argc, char** argv, std::ostream& diagnostics);

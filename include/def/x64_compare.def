@@ -1,0 +1,6 @@
+COMPARE(CmpEq, Sete,  Sete)
+COMPARE(CmpNe, Setne, Setne)
+COMPARE(CmpLt, Setl,  Setb)
+COMPARE(CmpLe, Setle, Setbe)
+COMPARE(CmpGt, Setg,  Seta)
+COMPARE(CmpGe, Setge, Setae)

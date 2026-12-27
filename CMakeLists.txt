@@ -56,13 +56,14 @@ add_library(ttc_ir STATIC
     src/ir/dump.cpp
     src/ir/ir_builder.cpp
     src/ir/verify.cpp
+    src/abi/mangle.cpp
 )
 target_include_directories(ttc_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc_ir PRIVATE project_warnings ttc_eval)
+target_link_libraries(ttc_ir PRIVATE project_warnings ttc_eval ttc_layout)
 
 add_library(ttc_codegen STATIC src/codegen/x86_64.cpp)
 target_include_directories(ttc_codegen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(ttc_codegen PRIVATE project_warnings ttc_eval)
+target_link_libraries(ttc_codegen PRIVATE project_warnings)
 
 add_executable(ttc
     src/main.cpp

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include "integer_value.hpp"
+#include "lib/integer_value.hpp"
 #include "id.hpp"
 
 enum class OperandKind : std::int8_t {
@@ -28,6 +28,14 @@ struct Operand {
 
 [[nodiscard]] constexpr Operand result_of(InstId id) noexcept {
     return {.result = id, .kind = OperandKind::Result};
+}
+
+[[nodiscard]] constexpr Operand slot_of(SlotId id) noexcept {
+    return {.slot = id, .kind = OperandKind::Slot};
+}
+
+[[nodiscard]] constexpr Operand label_of(LabelId id) noexcept {
+    return {.label = id, .kind = OperandKind::Label};
 }
 
 union PackedData {

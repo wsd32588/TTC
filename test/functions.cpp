@@ -63,12 +63,15 @@ bool multiple_definitions() {
     const auto functions = table.top_level();
     if (functions.size() != 3 || functions[0].name != "first" ||
         functions[1].name != "empty" || functions[2].name != "last") return false;
-
+    
     const auto xy = table.params(first);
     const auto z = table.params(last);
-    return xy.size() == 2 && xy[0].name == "x" && xy[1].name == "y" &&
-           xy[0].type == ast::int_type && xy[1].type == ast::int_type &&
-           table.params(empty).empty() && z.size() == 1 && z[0].name == "z" &&
+    const auto xy_first = unit.variables.get(xy[0]);
+    const auto xy_second = unit.variables.get(xy[1]);
+    const auto z_first = unit.variables.get(z[0]);
+    return xy.size() == 2 && xy_first->name == "x" && xy_second->name == "y" &&
+           xy_first->type == ast::int_type && xy_second->type == ast::int_type &&
+           table.params(empty).empty() && z.size() == 1 && z_first->name == "z" &&
            !table.get({}) && !table.get(FuncDeclId{3}) && table.params(FuncDeclId{}).empty();
 }
 

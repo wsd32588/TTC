@@ -1,5 +1,5 @@
 #pragma once
-
+#include "ir/type.hpp"
 #include "operand.hpp"
 
 #include <cstddef>
@@ -46,8 +46,9 @@ inline constexpr IROpcodeInfo kIROpcodeTable[] = {
     return index < std::size(kIROpcodeTable) ? &kIROpcodeTable[index] : nullptr;
 }
 
+
+
 // 记录整数提升和通常算术转换后的结果类型，操作数和栈槽仍可用 64 位保存。
-enum class IRIntType : std::uint8_t { I64, U64, I32, U32 };
 
 struct IRInst {
     IROpcode op;

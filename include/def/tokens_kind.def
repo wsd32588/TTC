@@ -1,4 +1,5 @@
-// 格式：TOK(枚举名) / KEYWORD(枚举名, 源码字符串) / SIGNAL(枚举名, 源码字符串)
+// 格式：TOK(枚举名) / KEYWORD(枚举名, 源码字符串) / CXX_KEYWORD(枚举名, 源码字符串) / SIGNAL(枚举名, 源码字符串)
+// 目标标准：C23 与 C++20
 
 TOK(Identifier)
 TOK(Integer)
@@ -7,16 +8,21 @@ TOK(String)
 TOK(End)
 TOK(Invalid)
 
-// 关键字（自动生成枚举 + 关键字表）
-KEYWORD(KwInt,          "int")
-KEYWORD(KwVoid,         "void")
-KEYWORD(KwChar,         "char")
-KEYWORD(KwFloat,        "float")
-KEYWORD(KwDouble,       "double")
+// ============================================================================
+// 通用关键字（C23 与 C++20 共有）
+// ============================================================================
+#define TYPE_KEYWORD(name, str, id) KEYWORD(name, str)
+#include "def/type_keyword.def"
+#undef TYPE_KEYWORD
+
 KEYWORD(KwBool,         "bool")
 KEYWORD(KwConst,        "const")
+KEYWORD(KwConstexpr,    "constexpr")
 KEYWORD(KwTrue,         "true")
 KEYWORD(KwFalse,        "false")
+KEYWORD(KwNullptr,      "nullptr")
+KEYWORD(KwInline,       "inline")
+KEYWORD(KwStaticAssert, "static_assert")
 KEYWORD(KwReturn,       "return")
 KEYWORD(KwIf,           "if")
 KEYWORD(KwElse,         "else")
@@ -25,65 +31,105 @@ KEYWORD(KwWhile,        "while")
 KEYWORD(KwBreak,        "break")
 KEYWORD(KwContinue,     "continue")
 KEYWORD(KwStruct,       "struct")
-KEYWORD(KwConstexpr,    "constexpr")
 
+// ============================================================================
+// C++20 专属关键字（C23 模式下退化为普通 Identifier）
+// ============================================================================
+CXX_KEYWORD(KwNamespace,       "namespace")
+CXX_KEYWORD(KwUsing,           "using")
+CXX_KEYWORD(KwTemplate,        "template")
+CXX_KEYWORD(KwTypename,        "typename")
+CXX_KEYWORD(KwConsteval,       "consteval")
+CXX_KEYWORD(KwConstinit,       "constinit")
+CXX_KEYWORD(KwDecltype,        "decltype")
+CXX_KEYWORD(KwNoexcept,        "noexcept")
+
+// 类与访问控制
+CXX_KEYWORD(KwClass,           "class")
+CXX_KEYWORD(KwPublic,          "public")
+CXX_KEYWORD(KwPrivate,         "private")
+CXX_KEYWORD(KwProtected,       "protected")
+CXX_KEYWORD(KwThis,            "this")
+CXX_KEYWORD(KwVirtual,         "virtual")
+CXX_KEYWORD(KwExplicit,        "explicit")
+CXX_KEYWORD(KwFriend,          "friend")
+CXX_KEYWORD(KwOperator,        "operator")
+CXX_KEYWORD(KwMutable,         "mutable")
+
+// 内存管理与显式转换
+CXX_KEYWORD(KwNew,             "new")
+CXX_KEYWORD(KwDelete,          "delete")
+CXX_KEYWORD(KwStaticCast,      "static_cast")
+CXX_KEYWORD(KwConstCast,       "const_cast")
+CXX_KEYWORD(KwReinterpretCast, "reinterpret_cast")
+CXX_KEYWORD(KwDynamicCast,     "dynamic_cast")
+
+// 异常处理
+CXX_KEYWORD(KwTry,             "try")
+CXX_KEYWORD(KwCatch,           "catch")
+CXX_KEYWORD(KwThrow,           "throw")
+
+// ============================================================================
 // 符号与运算符（按长度从长到短排列，自动生成枚举 + 符号匹配表）
-SIGNAL(LeftShiftAssign , "<<=")
-SIGNAL(RightShiftAssign , ">>=")
-SIGNAL(Equal,           "==")
-SIGNAL(Increment,       "++")
-SIGNAL(Decrement,       "--")
-SIGNAL(NotEqual,        "!=")
-SIGNAL(LessEqual,       "<=")
+// ============================================================================
+SIGNAL(LeftShiftAssign,  "<<=")
+SIGNAL(RightShiftAssign, ">>=")
+SIGNAL(Equal,            "==")
+SIGNAL(Increment,        "++")
+SIGNAL(Decrement,        "--")
+SIGNAL(NotEqual,         "!=")
+SIGNAL(LessEqual,        "<=")
 SIGNAL(GreaterEqual,     ">=")
-SIGNAL(LeftShift,       "<<")
-SIGNAL(RightShift,      ">>")
-SIGNAL(Arrow,           "->")
-SIGNAL(ColonColon,      "::")
+SIGNAL(LeftShift,        "<<")
+SIGNAL(RightShift,       ">>")
+SIGNAL(Arrow,            "->")
+SIGNAL(ColonColon,       "::")
 
 // 逻辑运算符
-SIGNAL(LogicalAnd,      "&&")
-SIGNAL(LogicalOr,       "||")
+SIGNAL(LogicalAnd,       "&&")
+SIGNAL(LogicalOr,        "||")
 
 // 复合赋值
-SIGNAL(PlusAssign,      "+=")
-SIGNAL(MinusAssign,     "-=")
-SIGNAL(StarAssign,      "*=")
-SIGNAL(SlashAssign,     "/=")
-SIGNAL(ModuloAssign,    "%=")
-SIGNAL(BitAndAssign,    "&=")
-SIGNAL(BitOrAssign,     "|=")
-SIGNAL(BitXorAssign,    "^=")
+SIGNAL(PlusAssign,       "+=")
+SIGNAL(MinusAssign,      "-=")
+SIGNAL(StarAssign,       "*=")
+SIGNAL(SlashAssign,      "/=")
+SIGNAL(ModuloAssign,     "%=")
+SIGNAL(BitAndAssign,     "&=")
+SIGNAL(BitOrAssign,      "|=")
+SIGNAL(BitXorAssign,     "^=")
 
-SIGNAL(Star,            "*")
-SIGNAL(Slash,           "/")
-SIGNAL(Plus,            "+")
-SIGNAL(Minus,           "-")
-SIGNAL(Modulo,          "%")
+// 算术运算符
+SIGNAL(Star,             "*")
+SIGNAL(Slash,            "/")
+SIGNAL(Plus,             "+")
+SIGNAL(Minus,            "-")
+SIGNAL(Modulo,           "%")
 
 // 位运算与取地址
-SIGNAL(Ampersand,       "&")   // 按位与 / 取地址
-SIGNAL(Pipe,            "|")   // 按位或
-SIGNAL(Caret,           "^")   // 按位异或
+SIGNAL(Ampersand,        "&")   // 按位与 / 取地址
+SIGNAL(Pipe,             "|")   // 按位或
+SIGNAL(Caret,            "^")   // 按位异或
 
-SIGNAL(Assign,          "=")
-SIGNAL(Less,            "<")
-SIGNAL(Greater,         ">")
-SIGNAL(Quote,           "'")
-SIGNAL(DoubleQuotes,    "\"")
-SIGNAL(Hash,            "#")
-SIGNAL(Comma,           ",")
-SIGNAL(Bang,            "!")
-SIGNAL(Tilde,           "~")
+// 赋值、比较与标点
+SIGNAL(Assign,           "=")
+SIGNAL(Less,             "<")
+SIGNAL(Greater,          ">")
+SIGNAL(Quote,            "'")
+SIGNAL(DoubleQuotes,     "\"")
+SIGNAL(Hash,             "#")
+SIGNAL(Comma,            ",")
+SIGNAL(Bang,             "!")
+SIGNAL(Tilde,            "~")
 
 // 分隔与成员访问
-SIGNAL(Semicolon,       ";")
-SIGNAL(LParen,          "(")
-SIGNAL(RParen,          ")")
-SIGNAL(LBrace,          "{")
-SIGNAL(RBrace,          "}")
-SIGNAL(LBracket,        "[")
-SIGNAL(RBracket,        "]")
-SIGNAL(Dot,             ".")
-SIGNAL(Colon,           ":")   // 配合三目运算符 ? : 或标签/类型标注
-SIGNAL(Question,        "?")   // 三目运算符 condition ? a : b
+SIGNAL(Semicolon,        ";")
+SIGNAL(LParen,           "(")
+SIGNAL(RParen,           ")")
+SIGNAL(LBrace,           "{")
+SIGNAL(RBrace,           "}")
+SIGNAL(LBracket,         "[")
+SIGNAL(RBracket,         "]")
+SIGNAL(Dot,              ".")
+SIGNAL(Colon,            ":")   // 配合三目运算符 ? : 或标签/类型标注
+SIGNAL(Question,         "?")   // 三目运算符 condition ? a : b
