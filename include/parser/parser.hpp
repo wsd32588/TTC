@@ -220,7 +220,10 @@ private:
     CodeResult<ExprId> multiplicative() noexcept;
     /// 解析 return-statement；return_type 决定是否允许/要求返回值。
     CodeResult<StmtId> return_stmt(TypeId return_type) noexcept;
-    /// 解析局部声明语句（当前调用点仅对 int 分派）。
+    /// 解析文件作用域的具名 enum 或 struct 定义。
+    CodeResult<void> tag_definition() noexcept;
+    CodeResult<StmtId> record_local(const TagDecl& tag) noexcept;
+    /// 解析局部 int 或具名标签声明。
     CodeResult<StmtId> declaration_stmt() noexcept;
     /// 解析 expression-statement（expression ';'）。
     CodeResult<StmtId> expression_stmt() noexcept;
@@ -253,4 +256,10 @@ private:
     NamespaceId current_namespace_;  ///< 当前命名空间；由 NamespaceGuard 临时切换并恢复。
     TranslationUnit& unit_;  ///< 输出 AST 与表；调用方拥有，必须比 Parser 活得久。
     Scope scope_;  ///< 函数/块变量绑定；只有进入作用域后才存在 mark。
+    struct Enumerator {
+        std::string_view name;
+        int value;
+    };
+    const Enumerator* enumerator(std::string_view name) const noexcept;
+    std::vector<Enumerator> enumerators_; // 文件作用域，查找时局部变量优先
 };

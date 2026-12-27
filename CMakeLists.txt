@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(TTC_Project
     VERSION 0.1.0
     DESCRIPTION "Tiny Three C (TTC) Compiler & TinyLisp Interpreter"
-    LANGUAGES CXX
+    LANGUAGES CXX C
 )
 
 # 1. 全局标准与工具链辅助设置
@@ -33,8 +33,8 @@ else()
         -Wshadow
         -Wconversion
         -Wsign-conversion
-        -fno-exceptions   # 保持与 TinyOS 自举子集一致，禁用异常与 RTTI
-        -fno-rtti
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
     )
 endif()
 
@@ -42,13 +42,17 @@ add_library(ttc_eval STATIC src/eval/evaluator.cpp)
 target_include_directories(ttc_eval PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_eval PRIVATE project_warnings PUBLIC ttc_layout)
 
-add_library(ttc_frontend STATIC
+# 共享全部 C++ 对象。只有宿主版前端包含宿主 C 编译器生成的字符分类函数。
+add_library(ttc_frontend_core OBJECT
     src/lexer/lexer.cpp
     src/macro/macro.cpp
     src/parser/parser.cpp
+    src/parser/tags.cpp
     src/preprocessor/preprocessor.cpp
     src/source_file.cpp
 )
+target_link_libraries(ttc_frontend_core PRIVATE project_warnings ttc_layout)
+add_library(ttc_frontend STATIC bootstrap/lexer.c $<TARGET_OBJECTS:ttc_frontend_core>)
 target_include_directories(ttc_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_frontend PRIVATE project_warnings  PUBLIC ttc_layout)
 
@@ -65,7 +69,7 @@ add_library(ttc_codegen STATIC src/codegen/x86_64.cpp)
 target_include_directories(ttc_codegen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ttc_codegen PRIVATE project_warnings)
 
-add_executable(ttc
+add_library(ttc_driver OBJECT
     src/main.cpp
     src/cli/driver.cpp
     src/cli/options.cpp
@@ -73,9 +77,18 @@ add_executable(ttc
     src/cli/preprocess.cpp
     src/cli/assembly.cpp
 )
-target_link_libraries(ttc PRIVATE project_warnings ttc_frontend ttc_ir ttc_codegen ttc_layout)
+target_link_libraries(ttc_driver PRIVATE project_warnings ttc_layout)
+add_executable(ttc $<TARGET_OBJECTS:ttc_driver>)
+target_link_libraries(ttc PRIVATE ttc_frontend ttc_ir ttc_codegen)
 
 include(CTest)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+   AND NOT CMAKE_CROSSCOMPILING AND NOT TTC_LAYOUT_FLAGS)
+    option(TTC_BOOTSTRAP "Build two generations of TTC's C subset" ON)
+    if(TTC_BOOTSTRAP)
+        add_subdirectory(bootstrap)
+    endif()
+endif()
 if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(test_result test/result.cpp)
     target_include_directories(test_result PRIVATE include)
@@ -198,5 +211,8 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                     "$<TARGET_FILE:ttc>" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/Testing/cli"
                     "$<TARGET_FILE:test_emit_expr>"
         )
+        add_test(NAME cli.tags
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/tags.sh"
+                    "$<TARGET_FILE:ttc>" "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/Testing/tags")
     endif()
 endif()

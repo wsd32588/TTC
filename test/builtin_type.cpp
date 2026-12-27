@@ -1,4 +1,6 @@
 #include "ast/builtin_type.hpp"
+#include "ast/type.hpp"
+#include "abi/mangle.hpp"
 #include "ir/dump.hpp"
 #include "ir/ir_module.hpp"
 #include "platform/target.hpp"
@@ -55,6 +57,16 @@ static_assert(ast::type_spelling(past_end) == "<invalid-type>");
 static_assert(ast::type_spelling(TypeId{}) == "<invalid-type>");
 
 int main() {
+    // 顺序与 builtin_type.def 保持一致，独立核对每个 Itanium 类型编码。
+    TypeTable types;
+    std::string encoding;
+    for (std::uint32_t i = 0; i < ast::builtin_type_count; ++i) {
+        if (!append_type(encoding, types, TypeId{i})) return 1;
+    }
+    if (encoding != "ivcfdahstjlmxy") {
+        std::cerr << "Unexpected built-in ABI encoding: " << encoding << '\n';
+        return 1;
+    }
     // 直接构造 IR 签名，独立于 Parser 目前支持的声明语法。
     IRFunction fn;
     const TypeId params[] = {ast::char_type, ast::float_type, ast::double_type};

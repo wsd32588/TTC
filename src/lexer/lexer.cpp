@@ -1,26 +1,19 @@
 #include "lexer/lexer.hpp"
+#include "lexer/byte_class.h"
 #include "token_tables.hpp"
 
 #include <algorithm>
 
 namespace {
-constexpr bool is_alpha(char c) noexcept {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-constexpr bool is_digit(char c) noexcept {
-    return c >= '0' && c <= '9';
-}
-
-constexpr bool is_alnum(char c) noexcept {
-    return is_alpha(c) || is_digit(c);
+bool is_ident_continue(char c) noexcept {
+    return ttc_is_ident_start(c) || ttc_is_digit(c);
 }
 }
 
 std::optional<Token> Lexer::skip_whitespace_and_comments() noexcept {
     while (!is_at_end()) {
         const char c = peek();
-        if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\v' || c == '\f') {
+        if (ttc_is_space(c)) {
             advance();
         } else if (c == '/' && peek_next() == '/') {
             while (!is_at_end() && peek() != '\n' && peek() != '\r') {
@@ -44,7 +37,7 @@ std::optional<Token> Lexer::skip_whitespace_and_comments() noexcept {
 
 Token Lexer::scan_identifier_or_keyword() noexcept {
     std::size_t start = pos_;
-    while (!is_at_end() && is_alnum(peek())) {
+    while (!is_at_end() && is_ident_continue(peek())) {
         advance();
     }
     std::size_t len = pos_ - start;
@@ -56,20 +49,20 @@ Token Lexer::scan_number() noexcept {
     std::size_t start = pos_;
     bool is_float = false;
 
-    while (!is_at_end() && is_digit(peek())) {
+    while (!is_at_end() && ttc_is_digit(peek())) {
         advance();
     }
     // 识别小数点
-    if (peek() == '.' && is_digit(peek_next())) {
+    if (peek() == '.' && ttc_is_digit(peek_next())) {
         is_float = true;
         advance(); // 吃掉 '.'
-        while (!is_at_end() && is_digit(peek())) {
+        while (!is_at_end() && ttc_is_digit(peek())) {
             advance();
         }
     }
 
     if (!is_float) {
-        while (!is_at_end() && is_alnum(peek())) {
+        while (!is_at_end() && is_ident_continue(peek())) {
             advance();
         }
     }
@@ -134,11 +127,11 @@ Token Lexer::scan_token() noexcept {
     std::size_t start = pos_;
     char c = peek();
 
-    if (is_alpha(c)) {
+    if (ttc_is_ident_start(c)) {
         return scan_identifier_or_keyword();
     }
 
-    if (is_digit(c)) {
+    if (ttc_is_digit(c)) {
         return scan_number();
     }
 

@@ -40,6 +40,14 @@ enum class ParserError : std::uint8_t {
     MainMustReturnInt,        ///< 全局命名空间的 main 返回类型不是 int。
     DuplicateParameter,       ///< 同一形参表内出现重复名字。
     UndeclaredIdentifier,     ///< 表达式中的标识符在当前作用域没有绑定。
+    DuplicateTag,
+    UnknownTag,
+    DuplicateMember,
+    UnknownMember,
+    ExpectedMemberAccess,
+    InvalidEnumerator,
+    DuplicateName,
+    InvalidInitializer,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -81,4 +89,20 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "duplicate parameter";
     case ParserError::UndeclaredIdentifier:
         return "undeclared identifier";
+    case ParserError::DuplicateTag:
+        return "redefinition of struct or enum tag";
+    case ParserError::UnknownTag:
+        return "unknown or mismatched struct or enum tag";
+    case ParserError::DuplicateMember:
+        return "duplicate struct member";
+    case ParserError::UnknownMember:
+        return "unknown struct member";
+    case ParserError::ExpectedMemberAccess:
+        return "expected '.' after struct object";
+    case ParserError::InvalidEnumerator:
+        return "expected decimal enumerator value in int range";
+    case ParserError::DuplicateName:
+        return "redefinition of identifier";
+    case ParserError::InvalidInitializer:
+        return "invalid struct initializer";
 );

@@ -75,6 +75,22 @@ bool multiple_definitions() {
            !table.get({}) && !table.get(FuncDeclId{3}) && table.params(FuncDeclId{}).empty();
 }
 
+bool record_members() {
+    FileTable files;
+    files.add("members.c", "enum Value { base = 2, next }; struct S { int x; };"
+              "int f(void) {struct S a = {base}; struct S b = {next}; return a.x + b.x;}");
+    TranslationUnit unit;
+    Parser parser(files, unit);
+    if (!parser.open_main_file("members.c") || !parser.translation_unit() ||
+        unit.functions.top_level().size() != 1) return false;
+    const auto body = unit.statements.children(unit.functions.top_level()[0].body);
+    if (body.size() != 3) return false;
+    const auto* ret = unit.statements.get(body.back());
+    if (!ret || ret->kind != StmtKind::Return) return false;
+    std::ostringstream out;
+    return parser.dump_expr(ret->expr, DumpFormat::SExpr, out) && out.view() == "(+ a.x b.x)";
+}
+
 bool rejected(std::string_view source, ParserError error, TokenKind stopped_at) {
     FileTable files;
     files.add("bad.c", std::string(source));
@@ -90,6 +106,10 @@ bool rejected(std::string_view source, ParserError error, TokenKind stopped_at) 
 } // namespace
 
 int main() {
+    if (!record_members()) {
+        std::cerr << "Incorrect member binding or member spelling\n";
+        return 1;
+    }
     if (!main_definition()) {
         std::cerr << "Unexpected AST or value for int main(void)\n";
         return 1;

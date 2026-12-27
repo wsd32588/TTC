@@ -21,6 +21,7 @@
  * @code
  * translation_unit
  *   └── declaration
+ *        ├── tag_definition (C)
  *        ├── function_definition
  *        │    ├── identifier
  *        │    ├── parameter_list
@@ -29,6 +30,7 @@
  *        │    │    └── identifier
  *        │    └── compound_stmt
  *        │         ├── declaration_stmt
+ *        │         │    ├── record_local (struct)
  *        │         │    ├── type_specifier
  *        │         │    ├── identifier
  *        │         │    └── assignment
@@ -220,7 +222,7 @@ CodeResult<ExprId> make_binary(
  * @code
  * primary-expression:
  *     integer-literal
- *     identifier
+ *     identifier ('.' identifier)?
  *     '(' expression ')'
  *
  * integer-literal:
@@ -232,7 +234,7 @@ CodeResult<ExprId> make_binary(
  * 实际只接受十进制数字串和 decimal_literal_type() 支持的后缀（大小写不敏感，
  * 但拒绝混合大小写的 lL/Ll）；后缀必须能让数值落入某个候选类型。括号内调用
  * expr()，因此可包含赋值表达式；但在本层不支持十六进制/八进制/二进制整数、
- * 字符/字符串/浮点字面量、作用域限定名、调用或成员访问。
+ * 字符/字符串/浮点字面量、作用域限定名、调用或指针成员访问。
  *
  * @pre current_token_ 为 LParen、Identifier 或 Integer 之一。
  * @post 成功时消费完整 primary-expression；括号情形同时消费匹配的 ')'，但
@@ -241,7 +243,7 @@ CodeResult<ExprId> make_binary(
  *         Scope 绑定、整数文本/后缀非法或表追加失败时返回错误。
  * @par Algorithm
  * 1. '('：advance 后递归 expr()，检查 ')' 并 advance，返回内部节点；
- * 2. Identifier：scope_.lookup 找到 VarDeclId 后才 advance，追加 DeclRef；
+ * 2. Identifier：局部对象优先于枚举常量；对象字段解析为独立 DeclRef；
  * 3. Integer：from_chars 按十进制解析数值，余下文本作为后缀交给
  *    decimal_literal_type；全部合法后才 advance 并追加 Integer 节点。
  * @note 标识符在查找失败时不消费 token；整数校验失败也不消费 token，因此
@@ -264,12 +266,24 @@ CodeResult<ExprId> Parser::primary() noexcept {
     if (current_token_.kind == TokenKind::Identifier) {
         VarDeclId var_id = scope_.lookup(current_token_.text);
         if (!var_id.valid()) {
+            if (const auto* item = enumerator(current_token_.text)) {
+                advance();
+                return checked_id(unit_.expressions.integer(
+                    static_cast<IntegerValue>(item->value), ast::int_type));
+            }
             return make_error_code(ParserError::UndeclaredIdentifier);
         }
 
         advance();
 
         const VarDecl* var = unit_.variables.get(var_id);
+        const Type* type = unit_.types.get(var->type);
+        if (type && type->kind == TypeKind::Record) {
+            if (!consume(TokenKind::Dot)) return make_error_code(ParserError::ExpectedMemberAccess);
+            var_id = unit_.variables.field(var_id, TRY(identifier()));
+            if (!var_id.valid()) return make_error_code(ParserError::UnknownMember);
+            var = unit_.variables.get(var_id);
+        }
         return checked_id(unit_.expressions.decl_ref(var_id, var->type));
     }
 
@@ -680,8 +694,7 @@ CodeResult<std::string_view> Parser::identifier() noexcept {
  * @return 内置 TypeId；没有匹配时返回 ExpectedInt（其错误文本为 expected 'int'，
  *         即使本函数也会接受 void/char/float/double）。
  * @note 当前调用点：parameter_list 可到达全部五个分支；function_definition
- *       单独只接受 int/void；compound_stmt 只把 KwInt 开头的声明交给
- *       declaration_stmt，因此局部 char/float/double 声明实际不可达。
+ *       单独只接受 int/void；局部标签声明在 declaration_stmt 中单独分派。
  */
 CodeResult<TypeId> Parser::type_specifier() {
     switch (current_token_.kind) {
@@ -908,6 +921,7 @@ CodeResult<FuncDeclId> Parser::function_definition() noexcept {
         return make_error_code(ParserError::ExpectedReturnType);
     }
     const auto name = TRY(identifier());
+    if (enumerator(name)) return make_error_code(ParserError::DuplicateName);
     if (name == "main" &&
         current_namespace_ == unit_.namespaces.global() &&
         return_type != ast::int_type) {
@@ -939,7 +953,7 @@ CodeResult<FuncDeclId> Parser::function_definition() noexcept {
  * @endcode
  *
  * 复合语句分支进入 ScopeGuard 后调用 compound_stmt；声明语句只由
- * compound_stmt 在遇到 KwInt 时单独分派，因此不能直接作为这里的一个分支
+ * compound_stmt 在遇到局部声明时单独分派，因此不能直接作为这里的一个分支
  * 出现。while/for/do、break/continue、switch/goto、标签、空语句等均未实现。
  *
  * @pre current_token_ 指向语句起点。
@@ -987,13 +1001,12 @@ CodeResult<StmtId> Parser::stmt(TypeId return_type) noexcept {
  *         UnexpectedEnd；子语句/表追加失败返回对应错误。
  * @par Algorithm
  * 消费 '{' 后循环尝试消费 '}'；若当前为 End 立即报 UnexpectedEnd；若当前为
- * KwInt 则调用 declaration_stmt，否则调用 stmt(return_type)。所有子节点成功
+ * KwInt、KwStruct 或 KwEnum 则调用 declaration_stmt，否则调用 stmt(return_type)。所有子节点成功
  * 收集后调用 StmtTable::compound，一次性复制子编号区间。
  * @note 本函数自己不构造 ScopeGuard：嵌套块由 stmt 的 '{' 分支进入/离开，
  *       函数体直接沿用 function_definition 的函数作用域。因此顶层函数块的
  *       局部变量和形参在同一作用域中，嵌套块则可遮蔽外层名字。
- * @warning 只有 KwInt 开头的局部声明会进入 declaration_stmt；char/float/
- *          double 等其他声明会被当作语句解析并失败。当前没有空语句和
+ * @warning char/float/double 等其他声明会被当作语句解析并失败。当前没有空语句和
  *          `while`/`for`/`do` 等控制语句；错误时已经追加的子语句/声明不回滚。
  */
 CodeResult<StmtId> Parser::compound_stmt(TypeId return_type) noexcept {
@@ -1005,8 +1018,10 @@ CodeResult<StmtId> Parser::compound_stmt(TypeId return_type) noexcept {
         if (current_token_.kind == TokenKind::End) {
             return make_error_code(ParserError::UnexpectedEnd);
         }
-        if (current_token_.kind == TokenKind::KwInt) {
-            children.push_back(TRY(declaration_stmt()));    
+        if (current_token_.kind == TokenKind::KwInt ||
+            current_token_.kind == TokenKind::KwEnum ||
+            current_token_.kind == TokenKind::KwStruct) {
+            children.push_back(TRY(declaration_stmt()));
         } else {
             children.push_back(TRY(stmt(return_type)));
         }
@@ -1119,7 +1134,7 @@ CodeResult<StmtId> Parser::return_stmt(TypeId return_type) noexcept {
  * @return 成功 Ok；任一 declaration 失败时立即返回该错误。
  * @par Algorithm
  * while (current_token_ != End) TRY_VOID(declaration())。
- * @note 顶层 declaration 当前只接受函数定义和命名空间定义；空文件返回 Ok。
+ * @note 顶层接受函数定义、C 标签定义和 C++ 命名空间定义；空文件返回 Ok。
  * @warning 失败时 current_token_ 指向首个出错的 token；已读 token、已追加
  *          的 AST/命名空间/函数不会被 TRY_VOID 回滚。仅调度 top-level 声明，
  *          不重置 current_namespace_ 或 scope_。
@@ -1140,16 +1155,17 @@ CodeResult<void> Parser::translation_unit() noexcept {
  * declaration:
  *     function-definition
  *     namespace-definition
+ *     tag-definition
  * @endcode
  *
  * @pre current_token_ 指向声明起点。
- * @post 成功时消费恰好一个函数定义或命名空间定义；current_token_ 指向下一个
+ * @post 成功时消费恰好一个定义；current_token_ 指向下一个
  *       顶层 token。其他 token 不消费并返回 unsupported(current_token_.kind)。
  * @return 成功 Ok；子解析失败返回其错误；不支持的关键字/标识符返回
  *         lib/unsupported.hpp 的 error_code（类别名为 "unsupported"）。
  * @par Algorithm
  * switch：KwInt/KwVoid -> function_definition()；KwNamespace -> namespace_definition()；
- * 其他 -> unsupported(current_token_.kind)。
+ * C 的 KwStruct/KwEnum -> tag_definition()；其他 -> unsupported(current_token_.kind)。
  * @note 当前没有全局变量定义、函数原型、using/typedef、模板、类或语句；
  *       C 模式下 namespace 是普通 Identifier，因此顶层 namespace 文本会走
  *       unsupported 分支，只有 C++ 模式词法产生 KwNamespace 才能进入
@@ -1159,6 +1175,10 @@ CodeResult<void> Parser::translation_unit() noexcept {
  */
 CodeResult<void> Parser::declaration() noexcept {
     switch (current_token_.kind) {
+        case TokenKind::KwStruct:
+        case TokenKind::KwEnum:
+            if (unit_.language != Language::C) return unsupported(current_token_.kind);
+            return tag_definition();
         case TokenKind::KwInt:
         case TokenKind::KwVoid:
             TRY_VOID(function_definition());
@@ -1232,29 +1252,16 @@ CodeResult<void> Parser::namespace_definition() noexcept {
 }
 
 /**
- * @brief 解析局部声明语句；当前实际唯一入口是 compound_stmt 的 KwInt 分支。
- *
+ * @brief 解析局部 int、enum 或 struct 声明。
  * @par Grammar
  * @code
  * declaration-statement:
- *     type-specifier identifier ( '=' assignment-expression )? ';'
+ *     ('int' | 'enum' identifier) identifier ('=' assignment-expression)? ';'
+ *     'struct' identifier identifier ('=' '{' initializer-list? '}')? ';'
  * @endcode
- *
- * 虽然调用 type_specifier，compound_stmt 只在当前 token 为 KwInt 时分派，
- * 因此实际可达的起始类型只有 `int`；没有指针声明符、多个声明符、数组、
- * 限定符、存储类或函数声明。`=` 后调用 assignment()（不是普通 equality），
- * 所以允许 `int x = y = 1;`。
- *
- * @pre current_token_ 为声明起始类型（当前调用路径下为 KwInt），且调用方已进入
- *       当前块/函数作用域。
- * @post 成功时消费类型、名字、可选初始化和分号；追加 VarDecl(Local) 到
- *       variables 表，在当前 Scope 绑定名字，并返回 Declaration StmtId（无
- *       初始化时 initializer 为无效 ExprId）；current_token_ 指向下一条语句首 token。
- * @return StmtId；类型、名字、初始化、分号或表/绑定失败时返回错误。
- * @par Algorithm
- * type_specifier -> identifier -> VarDeclTable::add(Local) -> Scope::bind（在
- * 解析初始化器之前）。然后若当前为 '=' 消费并解析 assignment() 得到
- * initializer，要求 ';'，最后追加 Declaration Stmt。
+ * @pre 当前块已有作用域，标签在文件作用域定义。
+ * @post 成功消费到分号。标量返回声明节点，局部结构体返回字段声明组。
+ * @return 声明对应的 StmtId；类型、名字、初始化或绑定失败时传播错误。
  * @note 绑定发生在初始化表达式解析之前，因此 `int x = x;` 在解析期能解析到
  *       自身（C 的声明点规则）；Parser 不检查初始化器类型或是否已初始化。
  *       同名内层声明允许遮蔽外层，同一作用域的重复绑定由 Scope::bind 拒绝。
@@ -1262,8 +1269,19 @@ CodeResult<void> Parser::namespace_definition() noexcept {
  *          在包含该声明的 ScopeGuard 退出时恢复，但变量表项保留。
  */
 CodeResult<StmtId> Parser::declaration_stmt() noexcept {
-
-    const TypeId type = TRY(type_specifier());
+    TypeId type;
+    if (current_token_.kind == TokenKind::KwInt) {
+        type = TRY(type_specifier());
+    } else {
+        const bool record = current_token_.kind == TokenKind::KwStruct;
+        advance();
+        const auto* tag = unit_.types.find_tag(TRY(identifier()));
+        const auto kind = record ? TypeKind::Record : TypeKind::Enum;
+        if (!tag || unit_.types.get(tag->type)->kind != kind)
+            return make_error_code(ParserError::UnknownTag);
+        if (record) return record_local(*tag);
+        type = unit_.types.get(tag->type)->base;
+    }
     const auto name = TRY(identifier());
 
     const VarDeclId id = unit_.variables.add(name, type, VarKind::Local);
@@ -1316,18 +1334,24 @@ CodeResult<StmtId> Parser::declaration_stmt() noexcept {
  * @see traverse_ast
  */
 CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream& out) const {
-    auto visitor = [this, &out](const Expr& node) {
+    auto print_name = [this, &out](VarDeclId id) {
+        const auto* decl = unit_.variables.get(id);
+        if (const auto* object = unit_.variables.get(decl->object))
+            out << object->name << '.';
+        out << decl->name;
+    };
+    auto visitor = [&print_name, &out](const Expr& node) {
         if (node.kind == ExprKind::Integer) {
             out << node.integer_value << ' ';
         } else if (node.kind == ExprKind::DeclRef) {
-            const auto* decl = unit_.variables.get(node.declaration);
-            out << decl->name << ' ';
+            print_name(node.declaration);
+            out << ' ';
         } else {
             out << token_spelling(node.op) << ' ';
         }
     };
 
-    auto visit = [this,&out](const Expr& node, VisitEvent event) {
+    auto visit = [&print_name, &out](const Expr& node, VisitEvent event) {
         if (node.kind == ExprKind::Integer) {
             if (event == VisitEvent::Enter) {
                 out << static_cast<std::int64_t>(node.integer_value);
@@ -1335,12 +1359,7 @@ CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream&
             return;
         }
         if (node.kind == ExprKind::DeclRef) {
-            const auto* decl = unit_.variables.get(node.declaration);
-            if (event == VisitEvent::Enter) {
-                out << decl->name;
-            } else if(event == VisitEvent::Between) {
-                ;
-            }
+            if (event == VisitEvent::Enter) print_name(node.declaration);
             return;
         }
         switch (event) {

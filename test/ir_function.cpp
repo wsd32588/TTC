@@ -44,7 +44,7 @@ int check_immediates() {
     int failures = 0;
     constexpr std::int64_t small[] = {lo, hi, 0, -1};
     for (const auto value : small) {
-        const auto result = fn.pack_operand(Operand{.imm = value, .kind = OperandKind::Immediate});
+        const auto result = fn.pack_operand(immediate(static_cast<IntegerValue>(value)));
         if (result.kind != OperandKind::Immediate || result.data.imm != value ||
             !unpacked_immediate(fn, result, value) || !fn.consts_.empty()) {
             std::cerr << "Expected inline immediate " << value << " with an empty pool\n";
@@ -56,7 +56,7 @@ int check_immediates() {
     constexpr std::int64_t large[] = {lo - 1, hi + 1, repeated, repeated, INT64_MIN, INT64_MAX};
     for (std::uint32_t i = 0; i < std::size(large); ++i) {
         const auto value = large[i];
-        const auto result = fn.pack_operand(Operand{.imm = value, .kind = OperandKind::Immediate});
+        const auto result = fn.pack_operand(immediate(static_cast<IntegerValue>(value)));
         if (result.kind == OperandKind::Constant && matches(fn, result.data.constant, i, value) &&
             unpacked_immediate(fn, result, value) && fn.consts_.size() == i + 1) {
             continue;
