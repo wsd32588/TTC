@@ -211,31 +211,33 @@ CodeResult<void> run_stack(
                 break;
             case ExprKind::Unary:
                 frame.step = EvalStep::AfterRhs;
-                ctx.work.push_back({node->children.rhs});
+                ctx.work.push_back({node->children.rhs, frame.reach});
                 continue;
             case ExprKind::Binary:
                 frame.step = EvalStep::AfterLhs;
-                ctx.work.push_back({node->children.lhs});
+                ctx.work.push_back({node->children.lhs, frame.reach});
                 continue;
             default:
                 return make_error_code(EvalError::InvalidExpression);
             }
             break;
-        case EvalStep::AfterLhs:
-            if (after_lhs(id, *node)) {
-                ctx.work.pop_back();
+        case EvalStep::AfterLhs:{
+                const EvalReach rhs_reach = after_lhs(frame, *node);
+                if (rhs_reach == EvalReach::Never) {
+                    ctx.work.pop_back();
+                    continue;
+                }
+
+                frame.step = EvalStep::AfterRhs;
+                ctx.work.push_back({node->children.rhs, rhs_reach});
                 continue;
             }
-
-            frame.step = EvalStep::AfterRhs;
-            ctx.work.push_back({node->children.rhs});
-            continue;
         case EvalStep::AfterRhs:
             break;
         }
-
+        const EvalFrame done = frame;
         ctx.work.pop_back();
-        TRY_VOID(finish(id, *node));
+        TRY_VOID(finish(done, *node));
     }
     return CodeResult<void>::Ok();
 }
@@ -272,7 +274,7 @@ CodeResult<IntegerValue> eval_expr(const ExprTable& table, ExprId root) noexcept
 }
 
 CodeResult<IntegerValue> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
-    auto finish = [&](ExprId, const Expr& node) -> CodeResult<void> {
+    auto finish = [&](EvalFrame, const Expr& node) -> CodeResult<void> {
         if (node.kind == ExprKind::DeclRef) {
             return make_error_code(EvalError::InvalidExpression);
         }
@@ -289,14 +291,14 @@ CodeResult<IntegerValue> stack_eval(const ExprTable& table, ExprId root, EvalCon
         return CodeResult<void>::Ok();
     };
 
-    auto after_lhs = [&](ExprId, const Expr& node) -> bool {
+    auto after_lhs = [&](EvalFrame frame, const Expr& node) -> EvalReach {
         const auto lhs = ctx.values.back();
 
        if (should_short_circuit(node.op, lhs)) {
             ctx.values.back() = lhs != 0;
-            return true;
+            return EvalReach::Never;
         }
-        return false;
+        return frame.reach;
     };
 
     auto status = run_stack(table, root, ctx, after_lhs, finish);
@@ -317,14 +319,28 @@ CodeResult<bool> fold_expr(ExprTable& table, ExprId root, EvalContext& ctx) noex
             changed |= TRY(try_fold_node(table, ExprId{i}, ctx.mode));
         }
     } else {
-        auto finish = [&](ExprId id, const Expr&) -> CodeResult<void> {
-            changed |= TRY(try_fold_node(table, id, ctx.mode));
+        auto finish = [&](EvalFrame frame, const Expr&) -> CodeResult<void> {
+            const auto mode = frame.reach == EvalReach::Conditional
+                ? EvalMode::Opportunistic
+                : ctx.mode;
+            changed |= TRY(try_fold_node(table, frame.node, mode));
             return CodeResult<void>::Ok();
         };
-        auto after_lhs = [&](ExprId id, const Expr&) -> bool {
-            const bool folded = table.try_fold_short_circuit(id);
-            changed |= folded;
-            return folded;
+        auto after_lhs = [&](EvalFrame frame, const Expr& expr) -> EvalReach {
+            if (expr.op != TokenKind::LogicalAnd &&
+                expr.op != TokenKind::LogicalOr) {
+                return frame.reach;
+            }
+
+            if (table.try_fold_short_circuit(frame.node)) {
+                changed = true;
+                return EvalReach::Never;
+            }
+            const Expr* lhs = table.get(expr.children.lhs);
+            
+            return lhs->kind == ExprKind::Integer
+                ? frame.reach
+                : EvalReach::Conditional;
         };
         auto status = run_stack(table, root, ctx, after_lhs, finish);
         ctx.clear();
