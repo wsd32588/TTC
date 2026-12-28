@@ -8,6 +8,8 @@
 
 #include <vector>
 
+enum class JumpState:uint8_t { Always, Never, Maybe };
+
 class IRBuilder {
 public:
     explicit IRBuilder(
@@ -19,6 +21,8 @@ public:
     // 整个翻译单元生成成功后才交付模块。函数名仍借用源码。
     CodeResult<IRModule> lower_module();
 
+
+    
 private:
     const TranslationUnit& unit_;
     std::optional<eval::EvalMode> fold_mode_;
@@ -27,7 +31,11 @@ private:
     std::vector<SlotId> slots_;
     CodeResult<bool> lower_stmt(StmtId id, IRFunction& target);
     // 成功时返回立即数或指令结果，遍历或追加指令失败时返回 Invalid。
-    [[nodiscard]] CodeResult<Operand> lower_expr(ExprId id, IRFunction& target);
+    CodeResult<Operand> lower_expr(
+        ExprId id,
+        IRFunction& target,
+        eval::EvalReach reach = eval::EvalReach::Always
+    );
     [[nodiscard]] CodeResult<IRFunction> lower_function(const FunctionDecl& fn);
     IROpcode lower_unary_op(TokenKind op);
     IROpcode lower_binary_op(TokenKind op);
@@ -35,5 +43,12 @@ private:
     CodeResult<Operand> as_value(
         Operand operand,
         IRFunction& target
+    );
+    CodeResult<JumpState> lower_jump(
+        ExprId id,
+        bool jump_on_true,
+        LabelId destination,
+        IRFunction& target,
+        eval::EvalReach reach = eval::EvalReach::Always
     );
 };

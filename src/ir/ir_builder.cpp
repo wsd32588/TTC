@@ -70,9 +70,16 @@ CodeResult<Operand> IRBuilder::as_value(
     return std::make_error_code(std::errc::invalid_argument);
 }
 
-CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
+CodeResult<Operand> IRBuilder::lower_expr(
+    ExprId id,
+    IRFunction& target,
+    eval::EvalReach reach
+) {
     values.clear();
-    auto visitor = [this, &target](ExprId, const Expr& node) -> CodeResult<void> {
+    const bool required =
+        reach == eval::EvalReach::Always &&
+        fold_mode_ == eval::EvalMode::Required;
+    auto visitor = [this, &target, required](ExprId, const Expr& node) -> CodeResult<void> {
         if (node.kind == ExprKind::Integer) {
             values.push_back(immediate(node.integer_value));
             return CodeResult<void>::Ok();
@@ -93,7 +100,7 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                     return CodeResult<void>::Ok();
                 }
 
-                if (*fold_mode_ == eval::EvalMode::Required) {
+                if (required) {
                     return value.error();
                 }
 
@@ -143,7 +150,7 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
                     return CodeResult<void>::Ok();
                 }
 
-                if (*fold_mode_ == eval::EvalMode::Required) {
+                if (required) {
                     return value.error();
                 }
 
@@ -175,6 +182,132 @@ CodeResult<Operand> IRBuilder::lower_expr(ExprId id, IRFunction& target) {
     if (values.size() != 1) return std::make_error_code(std::errc::invalid_argument);
 
     return as_value(values.back(), target);
+}
+
+constexpr JumpState merge_jump(
+    bool direct,
+    JumpState lhs,
+    JumpState rhs
+) noexcept {
+    switch (lhs) {
+        case JumpState::Always: {
+            return direct
+                ? JumpState::Always
+                : JumpState::Never;
+        }
+        case JumpState::Never: {
+            return rhs;
+        }
+        case JumpState::Maybe: {
+            if (direct && rhs == JumpState::Always) {
+                return rhs;
+            }
+            if (!direct && rhs == JumpState::Never) {
+                return rhs;
+            }
+
+            return JumpState::Maybe;
+        }
+    }
+    return JumpState::Maybe;
+}
+
+CodeResult<JumpState> IRBuilder::lower_jump(
+    ExprId id,
+    bool jump_on_true,
+    LabelId destination,
+    IRFunction& target,
+    eval::EvalReach reach
+) {
+    const Expr* node = unit_.expressions.get(id);
+
+    if (!node) {
+        return make_error_code(std::errc::invalid_argument);
+    }
+
+    if (node->op == TokenKind::LogicalAnd || node->op == TokenKind::LogicalOr) {
+    // 离散数学的“吸收元”：撞上这个值，当前运算符就直接定局
+        const bool sc = (node->op == TokenKind::LogicalOr); // || 是 true，&& 是 false
+
+        if (jump_on_true == sc) {
+            // 情况 A：定局方向和调用方想跳的方向一致 -> 命中就直接跳 target
+            const auto lhs = TRY(lower_jump(
+                node->children.lhs, sc, destination, target, reach
+            ));
+            if (lhs == JumpState::Always) {
+                return CodeResult<JumpState>::Ok(JumpState::Always); // rhs 死代码
+            }
+
+            const auto rhs_reach = lhs == JumpState::Never
+                ? reach
+                : eval::EvalReach::Conditional;
+            const auto rhs = TRY(lower_jump(node->children.rhs, jump_on_true,destination, target, rhs_reach));
+            return CodeResult<JumpState>::Ok(merge_jump(true, lhs, rhs));
+        }
+
+        // 情况 B：定局方向和调用方相反 -> 命中就跳过 rhs，直接落到下一条指令
+        const LabelId fallthrough = target.new_label();
+        if (fallthrough.is_invalid()) {
+            return make_error_code(std::errc::result_out_of_range);
+        }
+        const auto lhs = TRY(lower_jump(
+            node->children.lhs, sc, fallthrough, target, reach
+        ));
+        if (lhs == JumpState::Always) {
+            /* emit_label(fallthrough); */
+            const InstId label = target.append(
+                IROpcode::Label, label_of(fallthrough));
+            if (!label.valid()) {
+                return make_error_code(std::errc::operation_canceled);
+            }
+            return CodeResult<JumpState>::Ok(JumpState::Never); // rhs 跳过，且绝不跳 destination
+        }
+
+        const auto rhs_reach = lhs == JumpState::Never
+            ? reach
+            : eval::EvalReach::Conditional;
+        const auto rhs = TRY(lower_jump(node->children.rhs,jump_on_true, destination, target, rhs_reach));
+        /* emit_label(fallthrough); */
+        const InstId label = target.append(
+            IROpcode::Label, label_of(fallthrough));
+        if (!label.valid()) {
+            return make_error_code(std::errc::operation_canceled);
+        }
+        return CodeResult<JumpState>::Ok(merge_jump(false, lhs, rhs));
+    }
+
+    Operand condition = TRY(lower_expr(id, target, reach));
+    JumpState state = JumpState::Maybe;
+    if (condition.kind == OperandKind::Immediate) {
+        const bool truth = condition.imm != 0;
+
+        if (truth != jump_on_true) {
+            return CodeResult<JumpState>::Ok(JumpState::Never);
+        }
+
+        state = JumpState::Always;
+        condition = immediate(0);
+    } else if (jump_on_true) {
+        const InstId inv = target.append(
+            IROpcode::LogicNot, condition
+        );
+
+        if (!inv.valid()) {
+            return make_error_code(std::errc::operation_canceled);
+        }
+
+        condition = result_of(inv);
+    }
+    const InstId if_label = target.append(
+        IROpcode::BrZero,
+        condition,
+        label_of(destination)
+    );
+
+    if (!if_label.valid()) {
+        return make_error_code(std::errc::operation_canceled);
+    }
+    return CodeResult<JumpState>::Ok(state);
 }
 
 CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
@@ -259,17 +392,12 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
                 return make_error_code(std::errc::result_out_of_range);
             }
             const auto& branch = value->if_data;
-            const Operand condition = TRY(lower_expr(branch.condition, target));
-            const InstId if_label = target.append(
-                IROpcode::BrZero,
-                condition,
-                label_of(false_end)
-            );
-
-            if (!if_label.valid()) {
-                return make_error_code(std::errc::operation_canceled);
-            }
-
+            TRY_VOID(lower_jump(
+                branch.condition,
+                false,
+                false_end, target
+            ));
+            
             const bool then_terminated =
                 TRY(lower_stmt(branch.then_branch, target));
 
