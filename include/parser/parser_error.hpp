@@ -48,6 +48,9 @@ enum class ParserError : std::uint8_t {
     InvalidEnumerator,
     DuplicateName,
     InvalidInitializer,
+    ExpectedWhile,            ///< do 的循环体后缺少 while。
+    BreakOutsideLoop,
+    ContinueOutsideLoop,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -105,4 +108,10 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "redefinition of identifier";
     case ParserError::InvalidInitializer:
         return "invalid struct initializer";
+    case ParserError::ExpectedWhile:
+        return "expected while";
+    case ParserError::BreakOutsideLoop:
+        return "break outside loop";
+    case ParserError::ContinueOutsideLoop:
+        return "continue outside loop";
 );

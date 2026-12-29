@@ -37,6 +37,7 @@
  *        │         └── stmt
  *        │              ├── return_stmt ──> expr (非 void 函数)
  *        │              ├── if_stmt ──> expr, stmt, stmt?
+ *        │              ├── while_stmt ──> expr, loop_body ──> stmt
  *        │              ├── compound_stmt  (经 stmt 的 '{' 分支)
  *        │              └── expression_stmt ──> expr
  *        └── namespace_definition
@@ -807,6 +808,76 @@ CodeResult<StmtId> Parser::if_stmt(
     return CodeResult<StmtId>::Ok(res);
 }
 
+CodeResult<StmtId> Parser::loop_body(TypeId return_type) noexcept {
+    ++loop_depth_;
+    auto result = stmt(return_type);
+    --loop_depth_;
+    return result;
+}
+
+/**
+ * @brief 解析 while 与 do...while 语句。
+ *
+ * @par Grammar
+ * @code
+ * while-statement:
+ *     'while' '(' expression ')' statement
+ * do-while-statement:
+ *     'do' statement 'while' '(' expression ')' ';'
+ * @endcode
+ *
+ * @pre current_token_ 为 KwWhile 或 KwDo；否则返回 std::errc::invalid_argument 且不消费 token。
+ * @post 成功时消费整条循环语句（do...while 包含末尾分号）；current_token_ 指向
+ *       下一条语句首 token。
+ * @return while 语句返回 StmtKind::While 节点，do...while 返回 StmtKind::Do 节点；
+ *         条件、循环体、关键字或表追加失败时返回错误。
+ * @note while_stmt 本身不进入 Scope；循环体中的复合语句由 stmt() 的 '{' 分支创建
+ *       ScopeGuard。return_type 只用于让循环体内的 return 继承当前函数类型。
+ */
+CodeResult<StmtId> Parser::while_stmt(
+    TypeId return_type
+) noexcept {
+    if (current_token_.kind != TokenKind::KwWhile &&
+        current_token_.kind != TokenKind::KwDo) {
+        return make_error_code(std::errc::invalid_argument);
+    }
+
+    const bool is_do = consume(TokenKind::KwDo);
+    StmtId body{};
+
+    if (is_do) {
+        body = TRY(loop_body(return_type));
+    }
+    if (!consume(TokenKind::KwWhile))
+        return make_error_code(ParserError::ExpectedWhile);
+
+    if (!consume(TokenKind::LParen))
+        return make_error_code(ParserError::ExpectedLParen);
+
+    const ExprId condition = TRY(expr());
+
+    if (!consume(TokenKind::RParen))
+        return make_error_code(ParserError::ExpectedRParen);
+
+    if (is_do) {
+        if (!consume(TokenKind::Semicolon))
+            return make_error_code(ParserError::ExpectedSemicolon);
+    } else {
+        body = TRY(loop_body(return_type));
+    }
+
+    const StmtId res =
+        is_do
+        ? unit_.statements.do_stmt(condition, body)
+        : unit_.statements.while_stmt(condition, body);
+
+    if (res.is_invalid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+
+    return CodeResult<StmtId>::Ok(res);
+}
+
 /**
  * @brief 解析形参表并绑定形参变量；() 与 (void) 都产生空形参表。
  *
@@ -949,12 +1020,16 @@ CodeResult<FuncDeclId> Parser::function_definition() noexcept {
  *     return-statement
  *     compound-statement
  *     if-statement
+ *     while-statement
+ *     do-while-statement
+ *     'break' ';'
+ *     'continue' ';'
  *     expression-statement
  * @endcode
  *
  * 复合语句分支进入 ScopeGuard 后调用 compound_stmt；声明语句只由
  * compound_stmt 在遇到局部声明时单独分派，因此不能直接作为这里的一个分支
- * 出现。while/for/do、break/continue、switch/goto、标签、空语句等均未实现。
+ * 出现。for、switch/goto 和标签暂未实现。
  *
  * @pre current_token_ 指向语句起点。
  * @post 成功时消费恰好一条语句（包含其分号或右花括号）；current_token_ 指向
@@ -975,6 +1050,25 @@ CodeResult<StmtId> Parser::stmt(TypeId return_type) noexcept {
     }
     case TokenKind::KwIf:
         return if_stmt(return_type);
+    case TokenKind::KwWhile:
+    case TokenKind::KwDo:
+        return while_stmt(return_type);
+    case TokenKind::KwBreak:
+    case TokenKind::KwContinue: {
+        const bool is_break = current_token_.kind == TokenKind::KwBreak;
+        if (loop_depth_ == 0) {
+            return make_error_code(is_break ? ParserError::BreakOutsideLoop
+                                            : ParserError::ContinueOutsideLoop);
+        }
+        advance();
+        if (!consume(TokenKind::Semicolon)) {
+            return make_error_code(ParserError::ExpectedSemicolon);
+        }
+        const StmtId id = unit_.statements.loop_jump(
+            is_break ? StmtKind::Break : StmtKind::Continue);
+        if (!id.valid()) return make_error_code(ParserError::Invalid);
+        return CodeResult<StmtId>::Ok(id);
+    }
     default:
         return expression_stmt();
     }
@@ -1006,8 +1100,8 @@ CodeResult<StmtId> Parser::stmt(TypeId return_type) noexcept {
  * @note 本函数自己不构造 ScopeGuard：嵌套块由 stmt 的 '{' 分支进入/离开，
  *       函数体直接沿用 function_definition 的函数作用域。因此顶层函数块的
  *       局部变量和形参在同一作用域中，嵌套块则可遮蔽外层名字。
- * @warning char/float/double 等其他声明会被当作语句解析并失败。当前没有空语句和
- *          `while`/`for`/`do` 等控制语句；错误时已经追加的子语句/声明不回滚。
+ * @warning char/float/double 等其他声明会被当作语句解析并失败。
+ *          错误时已经追加的子语句/声明不回滚。
  */
 CodeResult<StmtId> Parser::compound_stmt(TypeId return_type) noexcept {
     if (!consume(TokenKind::LBrace)) {
@@ -1039,20 +1133,24 @@ CodeResult<StmtId> Parser::compound_stmt(TypeId return_type) noexcept {
  * @par Grammar
  * @code
  * expression-statement:
+ *     ';'
  *     expression ';'
  * @endcode
  *
- * @pre current_token_ 指向表达式起点。
+ * @pre current_token_ 指向表达式起点或空语句的分号。
  * @post 成功时消费表达式和分号，追加 StmtKind::Expression 节点；current_token_
  *       指向下一条语句首 token。
- * @return StmtId；表达式或分号缺失时返回错误。
- * @note 当前不存在空语句产生式，单独的 ';' 会由 primary 返回 ExpectedExpression。
+ * @return StmtId；表达式非法或分号缺失时返回错误。
+ * @note 空语句（如 do ; while (...)）使用无效 ExprId。
  *       表达式可以包含赋值；不要求表达式具有副作用或非空类型。
  * @warning 表达式失败时已消费的前缀 token 和已追加表达式节点不回滚；缺少
  *          分号时错误位置停在当前 token。
  */
 CodeResult<StmtId> Parser::expression_stmt() noexcept {
-    const ExprId value = TRY(expr());
+    ExprId value{};
+    if (current_token_.kind != TokenKind::Semicolon) {
+        value = TRY(expr());
+    }
     if (!consume(TokenKind::Semicolon)) {
         return make_error_code(ParserError::ExpectedSemicolon);
     }

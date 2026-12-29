@@ -140,6 +140,12 @@ int main() {
         {"int f(void) { 1 + 2 }", E::ExpectedSemicolon, K::RBrace},
         {"int f(void) { return 1 }", E::ExpectedSemicolon, K::RBrace},
         {"int f(void) { return 1;", E::UnexpectedEnd, K::End},
+        {"int f(void) { do {} (0); }", E::ExpectedWhile, K::LParen},
+        {"int f(void) { do {} while (); }", E::ExpectedExpression, K::RParen},
+        {"int f(void) { while (1) { break } }", E::ExpectedSemicolon, K::RBrace},
+        {"int f(void) { do continue while (1); }", E::ExpectedSemicolon, K::KwWhile},
+        {"int f(void) { break; }", E::BreakOutsideLoop, K::KwBreak},
+        {"int f(void) { do {} while (0); continue; }", E::ContinueOutsideLoop, K::KwContinue},
     };
     for (const auto& test : cases) {
         if (!rejected(test.source, test.error, test.stopped_at)) {

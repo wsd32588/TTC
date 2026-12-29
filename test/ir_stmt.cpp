@@ -88,6 +88,16 @@ bool check_errors() {
     const bool expression_error = check_error(unit, expression, "Expression");
     const bool return_error = check_error(unit, ret, "Return");
     const bool block_error = check_error(unit, block, "Compound");
+
+    // 内层循环体失败时，两个 lower_stmt 都必须先恢复各自的跳转目标。
+    const auto inner = unit.statements.do_stmt(one, expression);
+    const auto outer = unit.statements.while_stmt(one, inner);
+    IRBuilder builder(unit);
+    IRFunction fn;
+    if (!outer.valid() || builder.lower_stmt(outer, fn) || !builder.loops_.empty()) {
+        std::cerr << "Nested loop error did not propagate or leaked a loop context\n";
+        return false;
+    }
     return invalid && expression_error && return_error && block_error;
 }
 } // namespace

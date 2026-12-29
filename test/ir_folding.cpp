@@ -131,5 +131,12 @@ int main() {
                                 EvalError::DivisionByZero)) ++failures;
     if (!check_program_required("int f(int a) { return (a && (1 / 0)) + (1 / 0); }",
                                 EvalError::DivisionByZero)) ++failures;
+    // 三种折叠模式都必须产生合法的回跳，且只求值可达的循环条件。
+    if (!check_program_required("int f(int n) { do { if (n) break; continue; } "
+                                "while (n && 9 / n); return n; }")) ++failures;
+    if (!check_program_required("int f(void) { do break; while (1 / 0); return 1; }")) ++failures;
+    if (!check_program_required("int f(void) { do continue; while (1 / 0); return 1; }",
+                                EvalError::DivisionByZero)) ++failures;
+    if (!check_program_required("int f(void) { while (0) { 1 / 0; } do ; while (0); return 1; }")) ++failures;
     return failures != 0;
 }

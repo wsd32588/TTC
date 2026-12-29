@@ -10,6 +10,13 @@
 
 enum class JumpState:uint8_t { Always, Never, Maybe };
 
+struct LoopContext {
+    LabelId break_target;
+    LabelId continue_target;
+    bool has_break{};
+    bool has_continue{};
+};
+
 class IRBuilder {
 public:
     explicit IRBuilder(
@@ -21,12 +28,10 @@ public:
     // 整个翻译单元生成成功后才交付模块。函数名仍借用源码。
     CodeResult<IRModule> lower_module();
 
-
-    
 private:
     const TranslationUnit& unit_;
     std::optional<eval::EvalMode> fold_mode_;
-
+    std::vector<LoopContext> loops_;
     std::vector<Operand> values;
     std::vector<SlotId> slots_;
     CodeResult<bool> lower_stmt(StmtId id, IRFunction& target);

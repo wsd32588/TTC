@@ -13,6 +13,11 @@ enum class StmtKind : std::int8_t {
     Compound,
     Declaration,
     If,
+    While,
+    For,
+    Do,
+    Continue,
+    Break,
 };
 
 struct IfStmt {
@@ -25,6 +30,11 @@ struct ForStmt {
     StmtId init;
     ExprId condition;
     ExprId increment;
+    StmtId body;
+};
+
+struct WhileStmt {
+    ExprId condition;
     StmtId body;
 };
 
@@ -47,6 +57,7 @@ struct Stmt {
         StmtRange body;
         DeclStmt decl;
         IfStmt if_data;
+        WhileStmt while_data;
     };
 };
 
@@ -117,6 +128,48 @@ public:
                 .else_branch = else_branch
             }
         });
+    }
+
+    [[nodiscard]] StmtId while_stmt(
+        ExprId condition,
+        StmtId body
+    ) {
+        if (condition.is_invalid() || !get(body)) {
+            return {};
+        }
+
+        return append({
+            .kind = StmtKind::While,
+            .while_data = {
+                .condition = condition,
+                .body = body
+            }
+        });
+    }
+
+    [[nodiscard]] StmtId do_stmt(
+        ExprId condition,
+        StmtId body
+    ) {
+        if (condition.is_invalid() || !get(body)) {
+            return {};
+        }
+
+        return append({
+            .kind = StmtKind::Do,
+            .while_data = {
+                .condition = condition,
+                .body = body
+            }
+        });
+    }
+
+    [[nodiscard]] StmtId loop_jump(StmtKind kind) {
+        if (kind != StmtKind::Break && kind != StmtKind::Continue) {
+            return {};
+        }
+        // 目标由 IRBuilder 根据最近一层循环确定。
+        return append({.kind = kind, .expr = {}});
     }
 
     [[nodiscard]]

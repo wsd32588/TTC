@@ -95,6 +95,33 @@ check_program fallthrough 0 'int main(void) { 9; }'
 check_program plain_expr 4 'int main(void) { 9; return 4; }'
 check_program inner_expr 7 'int main(void) { { 1 + 2; } return 7; }'
 check_program early 7 'int main(void) { return 7; return 8; }'
+# do 至少执行一次。continue 要先检查尾部条件，break 必须跳过条件的副作用。
+check_both_modes do_once 1 'int main(void) { int x = 0; do x = x + 1; while (0); return x; }'
+check_both_modes do_continue 3 'int main(void) {
+    int i = 0;
+    do { i = i + 1; continue; i = 99; } while (i < 3);
+    return i;
+}'
+check_both_modes do_break 7 'int main(void) {
+    int x = 7;
+    do { break; x = 8; } while (x = 0);
+    return x;
+}'
+check_both_modes do_return 5 'int main(void) { do return 5; while (1 / 0); return 9; }'
+check_both_modes nested_loops 24 'int main(void) {
+    int i = 0;
+    int sum = 0;
+    while (i < 3) {
+        i = i + 1;
+        do {
+            if (i == 2) break;
+            sum = sum + i;
+        } while (0);
+        if (i == 2) continue;
+        sum = sum + 10;
+    }
+    return sum;
+}'
 check_program multi 4 'int f(void) { return 3; } int main(void) { return 4; }' 2
 check_program void_returns 14 'void f(void) { { return; } 1 / 0; } void g(int x) {} int main(void) { return 2 + 3 * 4; }' 3
 check_program macro 3 '#define N(x) ((x) + 2)
@@ -126,6 +153,8 @@ check_error 'invalid token' -E "$samples/function_macro_wrong_arity.c"
 check_error 'invalid token' -S "$samples/function_macro_wrong_arity.c"
 printf '%s\n' 'int f(void) {}' 'int main(void) { return 1 }' > "$work/bad.c"
 check_error ':2: error: expected ;' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { do {} while (0) return 1; }' > "$work/bad.c"
+check_error ':1: error: expected ;' -S "$work/bad.c"
 printf '%s\n' 'int f(void) { return 2; } int main(void) { return 1 / 0; }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
 printf '%s\n' 'int main(void) { return 1 / (3 - 3); }' > "$work/bad.c"

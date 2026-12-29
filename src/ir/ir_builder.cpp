@@ -635,6 +635,74 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
             }
             return CodeResult<bool>::Ok(then_terminated && else_terminated);
         }
+        case StmtKind::While:
+        case StmtKind::Do: {
+            const auto& loop = value->while_data;
+            const bool is_do = value->kind == StmtKind::Do;
+            const LabelId entry = target.new_label();
+            const LabelId condition = is_do ? target.new_label() : entry;
+            const LabelId end = target.new_label();
+            if (!entry.valid() || !condition.valid() || !end.valid()) {
+                return std::make_error_code(std::errc::result_out_of_range);
+            }
+
+            auto emit_label = [&target](LabelId label) -> CodeResult<void> {
+                if (!target.append(IROpcode::Label, label_of(label)).valid()) {
+                    return std::make_error_code(std::errc::operation_canceled);
+                }
+                return CodeResult<void>::Ok();
+            };
+
+            // while 从条件进入，do 从循环体进入。两者的 continue 都去检查条件。
+            TRY_VOID(emit_label(entry));
+            if (!is_do) {
+                const auto exit = TRY(lower_jump(loop.condition, false, end, target));
+                if (exit == JumpState::Always) {
+                    TRY_VOID(emit_label(end));
+                    return CodeResult<bool>::Ok(false);
+                }
+            }
+
+            loops_.push_back({.break_target = end, .continue_target = condition});
+            auto result = lower_stmt(loop.body, target);
+            // 递归可能让 loops_ 扩容。返回后再取本层，并在传播错误之前出栈。
+            const LoopContext context = loops_.back();
+            loops_.pop_back();
+            const bool terminated = TRY(result);
+
+            if (is_do) {
+                // 即使循环体不能顺序落到条件，continue 仍可能跳到这里。
+                if (!terminated || context.has_continue) {
+                    TRY_VOID(emit_label(condition));
+                    TRY_VOID(lower_jump(loop.condition, true, entry, target));
+                } else if (!context.has_break) {
+                    // 循环体必定先执行，且所有路径都已返回。
+                    return CodeResult<bool>::Ok(true);
+                }
+            } else if (!terminated) {
+                if (!target.append(IROpcode::Jmp, label_of(condition)).valid()) {
+                    return std::make_error_code(std::errc::operation_canceled);
+                }
+            }
+
+            TRY_VOID(emit_label(end));
+            return CodeResult<bool>::Ok(false);
+        }
+        case StmtKind::Break:
+        case StmtKind::Continue: {
+            if (loops_.empty()) return std::make_error_code(std::errc::invalid_argument);
+            auto& loop = loops_.back();
+            const bool is_break = value->kind == StmtKind::Break;
+            const LabelId destination = is_break ? loop.break_target : loop.continue_target;
+            if (!target.append(IROpcode::Jmp, label_of(destination)).valid()) {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+            if (is_break) loop.has_break = true;
+            else loop.has_continue = true;
+            return CodeResult<bool>::Ok(true);
+        }
+        case StmtKind::For:
+            return unsupported(TokenKind::KwFor);
     }
 
     return CodeResult<bool>::Err(std::make_error_code(

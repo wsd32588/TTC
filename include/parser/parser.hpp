@@ -56,6 +56,7 @@
 #include "lib/result.hpp"
 #include "sema/scope.hpp"
 
+#include <cstddef>
 #include <iosfwd>
 #include <string_view>
 #include <vector>
@@ -241,6 +242,9 @@ private:
     CodeResult<void> namespace_definition() noexcept;
     /// 解析 if 语句（条件、then 分支和可选 else 分支）。
     CodeResult<StmtId> if_stmt(TypeId return_type) noexcept;
+    /// 解析 while 和 do...while，共用条件与循环体的解析规则。
+    CodeResult<StmtId> while_stmt(TypeId return_type) noexcept;
+    CodeResult<StmtId> loop_body(TypeId return_type) noexcept;
     /// 解析 equality-expression（左结合 ==/!=）。
     CodeResult<ExprId> equality() noexcept;
     /// 解析 relational-expression（左结合的小于/大于/小于等于/大于等于运算）。
@@ -256,6 +260,7 @@ private:
     NamespaceId current_namespace_;  ///< 当前命名空间；由 NamespaceGuard 临时切换并恢复。
     TranslationUnit& unit_;  ///< 输出 AST 与表；调用方拥有，必须比 Parser 活得久。
     Scope scope_;  ///< 函数/块变量绑定；只有进入作用域后才存在 mark。
+    std::size_t loop_depth_{};  ///< 只在循环体中允许 break 和 continue。
     struct Enumerator {
         std::string_view name;
         int value;
