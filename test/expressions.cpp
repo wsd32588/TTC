@@ -50,6 +50,13 @@ constexpr Case cases[] = {
     {"-(-9223372036854775807 - 1)", 0, EvalError::Overflow},
     {"(-9223372036854775807 - 1) / -1", 0, EvalError::Overflow},
     {"(-9223372036854775807 - 1) % -1", 0, EvalError::Overflow},
+    {"0 && 1 / 0", 0},
+    {"1 || 1 / 0", 1},
+    {"!(0 && 1 / 0)", 1},
+    {"2 && 3", 1},
+    {"0 || 2", 1},
+    {"1 && 1 / 0", 0, EvalError::DivisionByZero},
+    {"0 || 1 / 0", 0, EvalError::DivisionByZero},
 };
 
 bool matches(const Case& test, std::string_view name, CodeResult<IntegerValue> result) {
@@ -226,6 +233,42 @@ bool deep_tree(eval::EvalContext& ctx) {
     return folded && folded.value() && table.get(root)->kind == ExprKind::Integer &&
            table.get(root)->integer_value == depth + 1;
 }
+
+bool short_circuit_reach_checks(eval::EvalContext& ctx) {
+    auto check = [&](std::string_view expr, bool expect_changed,
+                     std::string_view expected_sexpr, EvalError expected_err = {}) {
+        FileTable files;
+        files.add("sc.c", "int f(int a) { return " + std::string(expr) + "; }");
+        TranslationUnit unit;
+        Parser parser(files, unit);
+        if (!parser.open_main_file("sc.c")) return false;
+        const auto fn = parser.function_definition();
+        if (!fn || parser.current_token().kind != TokenKind::End) return false;
+        const auto* decl = unit.functions.get(fn.value());
+        if (!decl) return false;
+        const auto children = unit.statements.children(decl->body);
+        if (children.size() != 1) return false;
+        const Stmt* ret = unit.statements.get(children.front());
+        if (!ret || ret->kind != StmtKind::Return) return false;
+
+        ctx.mode = eval::EvalMode::Required;
+        const auto res = eval::fold_expr(unit.expressions, ret->expr, ctx);
+        if (expected_err != EvalError{}) {
+            return !res && res.error() == make_error_code(expected_err);
+        }
+        if (!res || res.value() != expect_changed) return false;
+        std::ostringstream out;
+        return parser.dump_expr(ret->expr, DumpFormat::SExpr, out) &&
+               out.str() == expected_sexpr;
+    };
+
+    return check("a && (1 / 0)", false, "(&& a (/ 1 0))") &&
+           check("a || (1 / 0)", false, "(|| a (/ 1 0))") &&
+           check("a && (0 && (1 / 0))", true, "(&& a 0)") &&
+           check("a && (1 && (1 / 0))", false, "(&& a (&& 1 (/ 1 0)))") &&
+           check("a && ((2 + 3) + (1 / 0))", true, "(&& a (+ 5 (/ 1 0)))") &&
+           check("(a && (1 / 0)) + (1 / 0)", false, "", EvalError::DivisionByZero);
+}
 } // namespace
 
 int main() {
@@ -253,6 +296,10 @@ int main() {
     if (!statement_error("{1;", ParserError::UnexpectedEnd, TokenKind::End)) ++failures;
     if (!deep_tree(ctx)) {
         std::cerr << "Deep expression failed\n";
+        ++failures;
+    }
+    if (!short_circuit_reach_checks(ctx)) {
+        std::cerr << "Short-circuit reachability folding failed\n";
         ++failures;
     }
     const auto work_capacity = ctx.work.capacity();

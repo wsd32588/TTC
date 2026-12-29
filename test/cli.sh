@@ -132,3 +132,24 @@ printf '%s\n' 'int main(void) { return 1 / (3 - 3); }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
 printf '%s\n' 'int main(void) { return 9223372036854775807 + 1; }' > "$work/bad.c"
 check_error 'overflow' -S "$work/bad.c"
+
+# 短路条件、! 极性翻转、值语境 &&/|| 与赋值窄化
+check_program sc_if_and_0 2 'int main(void) { int r = 2; if (0 && 1 / 0) r = 1; return r; }'
+check_program sc_if_or_1 1 'int main(void) { int r = 2; if (1 || 1 / 0) r = 1; return r; }'
+check_program sc_if_not_and_0 1 'int main(void) { int r = 2; if (!(0 && 1 / 0)) r = 1; return r; }'
+check_program sc_if_not_or_1 2 'int main(void) { int r = 2; if (!(1 || 1 / 0)) r = 1; return r; }'
+check_program sc_if_not_vars 1 'int main(void) { int a = 1; int b = 0; int r = 2; if (!(a && b)) r = 1; return r; }'
+check_program sc_if_var_div0 2 'int main(void) { int a = 0; int r = 2; if (a && 1 / 0) r = 1; return r; }'
+check_program sc_if_side_effect 0 'int main(void) { int a = 0; if (0 && (a = 1)) a = 9; return a; }'
+check_program sc_val_and_0 0 'int main(void) { return 0 && 1 / 0; }'
+check_program sc_val_or_1 1 'int main(void) { return 1 || 1 / 0; }'
+check_program sc_val_mix 2 'int main(void) { int a = 2; int b = 3; int c = 0; int d = 5; return (a && b) + (c || d); }'
+check_program sc_val_side_effect 51 'int main(void) { int x = 2; int a = 0; int r = x && (a = 5); return a * 10 + r; }'
+check_program sc_val_wide_rhs 1 'int main(void) { int a = 1; return a && (a + 4294967295LL); }'
+check_program assign_trunc_imm 2 'int main(void) { int a = 0; int r = 2; if (a = 4294967296LL) r = 1; return r; }'
+check_program assign_trunc_res 2 'int main(void) { int a = 0; int b = 1; int r = 2; if (a = (b - 1 + 4294967296LL)) r = 1; return r; }'
+check_program assign_trunc_neg 1 'int main(void) { int a = 0; return (a = -1) < 0; }'
+printf '%s\n' 'int main(void) { return 1 && 1 / 0; }' > "$work/bad.c"
+check_error 'division by zero' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { int a = 0; if ((a || 1) && 1 / 0) return 1; return 2; }' > "$work/bad.c"
+check_error 'division by zero' -S "$work/bad.c"

@@ -1,6 +1,7 @@
 #include "eval/eval_error.hpp"
 #include "ir/dump.hpp"
 #include "ir/ir_builder.hpp"
+#include "ir/verify.hpp"
 #include "parser/parser.hpp"
 
 #include <iostream>
@@ -59,6 +60,40 @@ bool check_modes(std::string_view expr, std::string_view raw_ir,
     const bool off = check(std::nullopt, raw_ir);
     return required && opportunistic && off;
 }
+
+bool check_program_required(std::string_view source, std::error_code required_error = {}) {
+    FileTable files;
+    files.add("fold_sc.c", std::string(source));
+    TranslationUnit unit;
+    Parser parser(files, unit);
+    if (!parser.open_main_file("fold_sc.c") || !parser.translation_unit()) {
+        std::cerr << "Failed to parse " << source << '\n';
+        return false;
+    }
+
+    auto run_mode = [&](std::optional<EvalMode> mode, std::error_code expected_err) {
+        IRBuilder builder(unit, mode);
+        const auto module = builder.lower_module();
+        if (!module) {
+            if (expected_err && module.error() == expected_err) return true;
+            std::cerr << source << ": unexpected error " << module.error().message() << '\n';
+            return false;
+        }
+        if (expected_err) {
+            std::cerr << source << ": expected " << expected_err.message() << '\n';
+            return false;
+        }
+        if (!verify(module.value())) {
+            std::cerr << source << ": verify failed\n";
+            return false;
+        }
+        return true;
+    };
+
+    return run_mode(EvalMode::Required, required_error) &&
+           run_mode(EvalMode::Opportunistic, {}) &&
+           run_mode(std::nullopt, {});
+}
 } // namespace
 
 int main() {
@@ -83,5 +118,18 @@ int main() {
                      "%0 = neg 9223372036854775807\n%1 = sub %0, 1\n%2 = neg %1\nret %2\n",
                      "%0 = neg -9223372036854775808\nret %0\n",
                      EvalError::Overflow)) ++failures;
+
+    if (!check_program_required("int f(void) { return (1 - 1) && (1 / 0); }")) ++failures;
+    if (!check_program_required("int f(void) { return (1 + 0) || (1 / 0); }")) ++failures;
+    if (!check_program_required("int f(void) { return !(0 && (1 / 0)); }")) ++failures;
+    if (!check_program_required("int f(void) { return (1 + 0) && (1 / 0); }",
+                                EvalError::DivisionByZero)) ++failures;
+    if (!check_program_required("int f(int a) { if (a && (1 / 0)) return 1; return 2; }")) ++failures;
+    if (!check_program_required("int f(int a) { if (a || (1 / 0)) return 1; return 2; }")) ++failures;
+    if (!check_program_required("int f(int a) { if (!(0 && (1 / 0))) return 1; return 2; }")) ++failures;
+    if (!check_program_required("int f(int a) { if ((a || 1) && (1 / 0)) return 1; return 2; }",
+                                EvalError::DivisionByZero)) ++failures;
+    if (!check_program_required("int f(int a) { return (a && (1 / 0)) + (1 / 0); }",
+                                EvalError::DivisionByZero)) ++failures;
     return failures != 0;
 }
