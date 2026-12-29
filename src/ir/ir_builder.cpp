@@ -1,15 +1,13 @@
 #include "ir/ir_builder.hpp"
 #include "lib/unsupported.hpp"
-
-#include "ast/order.hpp"
 #include "ir/function.hpp"
 #include "ir/ir_module.hpp"
 #include "ir/instruction.hpp"
 #include "eval/evaluator.hpp"
 #include "lower_integer_type.hpp"
 #include "abi/mangle.hpp"
+#include "sema/integer.hpp"
 #include "sema/operand_type.hpp"
-
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -61,6 +59,10 @@ CodeResult<Operand> IRBuilder::as_value(
             TRY(lower_integer_type(type)
         ));
 
+        if (inst.is_invalid()) {
+            return std::make_error_code(std::errc::operation_canceled);
+        }
+
         return CodeResult<Operand>::Ok({
             .result = inst,
             .kind = OperandKind::Result
@@ -70,117 +72,300 @@ CodeResult<Operand> IRBuilder::as_value(
     return std::make_error_code(std::errc::invalid_argument);
 }
 
+namespace {
+struct LowerFrame {
+    ExprId node;
+    eval::EvalReach reach;
+    eval::EvalStep step = eval::EvalStep::Enter;
+    LabelId end_label{};
+    SlotId result_slot{};
+};
+
+constexpr bool is_logical_binary(const Expr& node) noexcept {
+    return node.kind == ExprKind::Binary &&
+           (node.op == TokenKind::LogicalAnd || node.op == TokenKind::LogicalOr);
+}
+
+constexpr IntegerValue truncate_immediate(
+    IntegerValue value,
+    IRIntType type
+) noexcept {
+    switch (type) {
+    case IRIntType::I32:
+        return static_cast<IntegerValue>(static_cast<std::int32_t>(value));
+    case IRIntType::U32:
+        return static_cast<IntegerValue>(static_cast<std::uint32_t>(value));
+    case IRIntType::I64:
+    case IRIntType::U64:
+        return value;
+    }
+    return value;
+}
+
+CodeResult<Operand> to_bool_operand(
+    Operand value,
+    TypeId expr_type,
+    IRFunction& target
+) {
+    // Imm可以直接根据是否为 0 判断能不能消除
+    if (value.kind == OperandKind::Immediate) {
+        return CodeResult<Operand>::Ok(immediate(value.imm != 0));
+    }
+    const TypeId promoted = sema::integer_promotion(expr_type);
+    // 非 Imm 的添加指令判断是否为 0
+    const InstId cmp = target.append(
+        IROpcode::CmpNe,
+        value,
+        immediate(0),
+        TRY(lower_integer_type(promoted))
+    );
+    if (!cmp.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    return CodeResult<Operand>::Ok(result_of(cmp));
+}
+
+CodeResult<void> begin_logic_shortcut(
+    TokenKind op,
+    Operand lhs,
+    IRFunction& target,
+    LowerFrame& frame
+) {
+    const bool sc = (op == TokenKind::LogicalOr);
+    const LabelId end_label = target.new_label();
+    if (!end_label.valid()) {
+        return std::make_error_code(std::errc::result_out_of_range);
+    }
+    const SlotId slot = target.add_local(ast::int_type);
+    if (!slot.valid()) {
+        return std::make_error_code(std::errc::result_out_of_range);
+    }
+
+    const InstId init = target.append(
+        IROpcode::StoreSlot, immediate(sc ? 1 : 0), slot_of(slot), IRIntType::I32
+    );
+    if (!init.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+
+    Operand cond = lhs;
+    if (sc) {
+        const InstId inv = target.append(IROpcode::LogicNot, lhs);
+        if (!inv.valid()) {
+            return std::make_error_code(std::errc::operation_canceled);
+        }
+        cond = result_of(inv);
+    }
+    const InstId br = target.append(IROpcode::BrZero, cond, label_of(end_label));
+    if (!br.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+
+    frame.end_label = end_label;
+    frame.result_slot = slot;
+    return CodeResult<void>::Ok();
+}
+
+CodeResult<Operand> finish_logic_shortcut(
+    Operand rhs_bool,
+    const LowerFrame& done,
+    IRFunction& target
+) {
+    const InstId st = target.append(
+        IROpcode::StoreSlot, rhs_bool, slot_of(done.result_slot), IRIntType::I32
+    );
+    if (!st.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    const InstId lb = target.append(IROpcode::Label, label_of(done.end_label));
+    if (!lb.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    const InstId ld = target.append(
+        IROpcode::LoadSlot, slot_of(done.result_slot), {}, IRIntType::I32
+    );
+    if (!ld.valid()) {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    return CodeResult<Operand>::Ok(result_of(ld));
+}
+} // namespace
+
 CodeResult<Operand> IRBuilder::lower_expr(
     ExprId id,
     IRFunction& target,
     eval::EvalReach reach
 ) {
     values.clear();
-    const bool required =
-        reach == eval::EvalReach::Always &&
-        fold_mode_ == eval::EvalMode::Required;
-    auto visitor = [this, &target, required](ExprId, const Expr& node) -> CodeResult<void> {
-        if (node.kind == ExprKind::Integer) {
-            values.push_back(immediate(node.integer_value));
-            return CodeResult<void>::Ok();
-        }
+    std::vector<LowerFrame> works;
+    works.push_back(LowerFrame{.node = id, .reach = reach});
 
-        InstId inst_id;
-        const TypeId type =
-            sema::operand_type(unit_.expressions, node);
-        if (node.kind == ExprKind::Unary) {
+    while (!works.empty()) {
+        LowerFrame& frame = works.back();
+        const Expr* node = unit_.expressions.get(frame.node);
+        if (!node) return std::make_error_code(std::errc::invalid_argument);
+
+        switch (frame.step) {
+        case eval::EvalStep::Enter:
+            switch (node->kind) {
+            case ExprKind::Integer:
+                values.push_back(immediate(node->integer_value));
+                works.pop_back();
+                continue;
+            case ExprKind::DeclRef:
+                values.push_back(slot_of(slots_[node->declaration.index]));
+                works.pop_back();
+                continue;
+            case ExprKind::Unary: {
+                frame.step = eval::EvalStep::AfterRhs;
+                const auto child_reach = frame.reach;
+                works.push_back(LowerFrame{.node = node->children.rhs, .reach = child_reach});
+                continue;
+            }
+            case ExprKind::Binary: {
+                frame.step = eval::EvalStep::AfterLhs;
+                const auto child_reach = frame.reach;
+                works.push_back(LowerFrame{.node = node->children.lhs, .reach = child_reach});
+                continue;
+            }
+            default:
+                return std::make_error_code(std::errc::invalid_argument);
+            }
+
+        case eval::EvalStep::AfterLhs: {
+            if (!is_logical_binary(*node)) {
+                frame.step = eval::EvalStep::AfterRhs;
+                const auto child_reach = frame.reach;
+                works.push_back(LowerFrame{.node = node->children.rhs, .reach = child_reach});
+                continue;
+            }
+
             if (values.empty()) return std::make_error_code(std::errc::invalid_argument);
-            // 目前只有整数，一元 + 沿用栈顶的立即数或结果引用。
-            values.back() = TRY(as_value(values.back(), target));
-            if (node.op == TokenKind::Plus) return CodeResult<void>::Ok();
-            if (fold_mode_ && values.back().kind == OperandKind::Immediate) {
-                const auto value = eval::eval_unary(type, node.op, values.back().imm);
-                if (value) {
-                    values.back() = immediate(value.value());
-                    return CodeResult<void>::Ok();
-                }
-
-                if (required) {
-                    return value.error();
-                }
-
-                if (value.error() != EvalError::Overflow &&
-                    value.error() != EvalError::DivisionByZero) {
-                    return value.error();
-                }
-            }
-
-            const auto op = lower_unary_op(node.op);
-            if (op == IROpcode::InValid) return unsupported(node.op);
-            inst_id = target.append(op, values.back(), {}, TRY(lower_integer_type(type)));
-        } else if (node.kind == ExprKind::Binary) {
-            if (values.size() < 2) return std::make_error_code(std::errc::invalid_argument);
-            Operand rhs = values.back();
+            const Operand lhs = TRY(as_value(values.back(), target));
             values.pop_back();
-            Operand lhs = values.back();
 
-            rhs = TRY(as_value(rhs, target));
-            if (node.op == TokenKind::Assign) {
-                if (lhs.kind != OperandKind::Slot) {
-                    return make_error_code(std::errc::invalid_argument);
-                }
-                const InstId inst = target.append(
-                    IROpcode::StoreSlot,
-                    rhs,  // 要写入的值
-                    lhs,  // 写入的位置
-                    TRY(lower_integer_type(target.slot_type(lhs.slot)))
-                );
-
-                if (!inst.valid()) {
-                    return make_error_code(std::errc::operation_canceled);
-                }
-                
-                values.back() = rhs;
-
-                return CodeResult<void>::Ok();
-            }
-            lhs = TRY(as_value(lhs, target));
-            if (fold_mode_ &&
-                lhs.kind == OperandKind::Immediate &&
-                rhs.kind == OperandKind::Immediate) {
-                const auto value = eval::eval_binary(type, node.op, lhs.imm, rhs.imm);
-
-                if (value) {
-                    values.back() = immediate(value.value());
-                    return CodeResult<void>::Ok();
-                }
-
-                if (required) {
-                    return value.error();
-                }
-
-                if (value.error() != EvalError::Overflow &&
-                    value.error() != EvalError::DivisionByZero) {
-                    return value.error();
-                }
+            if (lhs.kind == OperandKind::Immediate &&
+                should_short_circuit(node->op, lhs.imm)) {
+                values.push_back(immediate(lhs.imm != 0));
+                works.pop_back();
+                continue;
             }
 
-            const auto op = lower_binary_op(node.op);
-            if (op == IROpcode::InValid) return unsupported(node.op);
-            inst_id = target.append(op, lhs, rhs, TRY(lower_integer_type(type)));
-        }  else if (node.kind == ExprKind::DeclRef) {
-            const SlotId slot = slots_[node.declaration.index];
-            values.push_back(slot_of(slot));
-            return CodeResult<void>::Ok();
-        } else {
-            return std::make_error_code(std::errc::invalid_argument);
+            eval::EvalReach rhs_reach = frame.reach;
+            if (lhs.kind != OperandKind::Immediate) {
+                TRY_VOID(begin_logic_shortcut(node->op, lhs, target, frame));
+                rhs_reach = eval::EvalReach::Conditional;
+            }
+            frame.step = eval::EvalStep::AfterRhs;
+            works.push_back(LowerFrame{.node = node->children.rhs, .reach = rhs_reach});
+            continue;
         }
 
-        // 让 traverse_ast 立即停止，避免后续指令引用无效编号。
-        if (!inst_id.valid()) return std::make_error_code(std::errc::operation_canceled);
-        values.back() = result_of(inst_id);
-        return CodeResult<void>::Ok();
-    };
+        case eval::EvalStep::AfterRhs: {
+            const LowerFrame done = frame;
+            works.pop_back();
 
-    const auto status = traverse_ast<TraversalOrder::PostOrder>(unit_.expressions, id, visitor);
-    if (!status) return status.error();
+            const bool required =
+                done.reach == eval::EvalReach::Always &&
+                fold_mode_ == eval::EvalMode::Required;
+
+            if (is_logical_binary(*node)) {
+                if (values.empty()) return std::make_error_code(std::errc::invalid_argument);
+                const Operand rhs = TRY(as_value(values.back(), target));
+                values.pop_back();
+
+                const Operand rhs_bool = TRY(to_bool_operand(
+                    rhs, unit_.expressions.type_of(node->children.rhs), target
+                ));
+                values.push_back(done.end_label.valid()
+                    ? TRY(finish_logic_shortcut(rhs_bool, done, target))
+                    : rhs_bool);
+                continue;
+            }
+
+            InstId inst_id;
+            const TypeId type = sema::operand_type(unit_.expressions, *node);
+            if (node->kind == ExprKind::Unary) {
+                if (values.empty()) return std::make_error_code(std::errc::invalid_argument);
+                // 目前只有整数，一元 + 沿用栈顶的立即数或结果引用。
+                values.back() = TRY(as_value(values.back(), target));
+                if (node->op == TokenKind::Plus) continue;
+                if (fold_mode_ && values.back().kind == OperandKind::Immediate) {
+                    const auto value = eval::eval_unary(type, node->op, values.back().imm);
+                    if (value) {
+                        values.back() = immediate(value.value());
+                        continue;
+                    }
+                    if (required) return value.error();
+                    if (value.error() != EvalError::Overflow &&
+                        value.error() != EvalError::DivisionByZero) {
+                        return value.error();
+                    }
+                }
+
+                const auto op = lower_unary_op(node->op);
+                if (op == IROpcode::InValid) return unsupported(node->op);
+                inst_id = target.append(op, values.back(), {}, TRY(lower_integer_type(type)));
+            } else if (node->kind == ExprKind::Binary) {
+                if (values.size() < 2) return std::make_error_code(std::errc::invalid_argument);
+                Operand rhs = values.back();
+                values.pop_back();
+                Operand lhs = values.back();
+
+                rhs = TRY(as_value(rhs, target));
+                if (node->op == TokenKind::Assign) {
+                    if (lhs.kind != OperandKind::Slot) {
+                        return make_error_code(std::errc::invalid_argument);
+                    }
+                    const TypeId slot_type = target.slot_type(lhs.slot);
+                    const IRIntType ir_type = TRY(lower_integer_type(slot_type));
+                    const InstId inst = target.append(
+                        IROpcode::StoreSlot, rhs, lhs, ir_type
+                    );
+                    if (!inst.valid()) {
+                        return make_error_code(std::errc::operation_canceled);
+                    }
+                    if (rhs.kind == OperandKind::Immediate) {
+                        values.back() = immediate(truncate_immediate(rhs.imm, ir_type));
+                    } else if (unit_.expressions.type_of(node->children.rhs) != slot_type) {
+                        values.back() = TRY(as_value(lhs, target));
+                    } else {
+                        values.back() = rhs;
+                    }
+                    continue;
+                }
+
+                lhs = TRY(as_value(lhs, target));
+                if (fold_mode_ &&
+                    lhs.kind == OperandKind::Immediate &&
+                    rhs.kind == OperandKind::Immediate) {
+                    const auto value = eval::eval_binary(type, node->op, lhs.imm, rhs.imm);
+                    if (value) {
+                        values.back() = immediate(value.value());
+                        continue;
+                    }
+                    if (required) return value.error();
+                    if (value.error() != EvalError::Overflow &&
+                        value.error() != EvalError::DivisionByZero) {
+                        return value.error();
+                    }
+                }
+
+                const auto op = lower_binary_op(node->op);
+                if (op == IROpcode::InValid) return unsupported(node->op);
+                inst_id = target.append(op, lhs, rhs, TRY(lower_integer_type(type)));
+            } else {
+                return std::make_error_code(std::errc::invalid_argument);
+            }
+
+            if (!inst_id.valid()) return std::make_error_code(std::errc::operation_canceled);
+            values.back() = result_of(inst_id);
+            continue;
+        }
+        }
+    }
+
     if (values.size() != 1) return std::make_error_code(std::errc::invalid_argument);
-
     return as_value(values.back(), target);
 }
 
@@ -225,7 +410,17 @@ CodeResult<JumpState> IRBuilder::lower_jump(
         return make_error_code(std::errc::invalid_argument);
     }
 
-    if (node->op == TokenKind::LogicalAnd || node->op == TokenKind::LogicalOr) {
+    if (node->kind == ExprKind::Unary && node->op == TokenKind::Bang) {
+        return lower_jump(
+            node->children.rhs,
+            !jump_on_true,
+            destination,
+            target,
+            reach
+        );
+    }
+
+    if (is_logical_binary(*node)) {
     // 离散数学的“吸收元”：撞上这个值，当前运算符就直接定局
         const bool sc = (node->op == TokenKind::LogicalOr); // || 是 true，&& 是 false
 
