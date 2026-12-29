@@ -146,6 +146,11 @@ int main() {
         {"int f(void) { do continue while (1); }", E::ExpectedSemicolon, K::KwWhile},
         {"int f(void) { break; }", E::BreakOutsideLoop, K::KwBreak},
         {"int f(void) { do {} while (0); continue; }", E::ContinueOutsideLoop, K::KwContinue},
+        {"int f(void) { for ;;) {} }", E::ExpectedLParen, K::Semicolon},
+        {"int f(void) { for (int i = 0) {} }", E::ExpectedSemicolon, K::RParen},
+        {"int f(void) { for (int i = 0; i < 3; i = i + 1 {} }", E::ExpectedRParen, K::LBrace},
+        {"int f(void) { for (int i = 0; i < 3; i = i + 1) {} return i; }", E::UndeclaredIdentifier, K::Identifier},
+        {"int f(void) { for (;;) {} break; }", E::BreakOutsideLoop, K::KwBreak},
     };
     for (const auto& test : cases) {
         if (!rejected(test.source, test.error, test.stopped_at)) {

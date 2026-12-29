@@ -92,9 +92,15 @@ bool check_errors() {
     // 内层循环体失败时，两个 lower_stmt 都必须先恢复各自的跳转目标。
     const auto inner = unit.statements.do_stmt(one, expression);
     const auto outer = unit.statements.while_stmt(one, inner);
+    const auto empty_stmt = unit.statements.expressions({});
+    const auto for_no_init = unit.statements.for_stmt({}, {}, {}, empty_stmt);
+    const auto for_bad_init = unit.statements.for_stmt(StmtId{999}, {}, {}, empty_stmt);
+    const auto for_outer = unit.statements.for_stmt({}, one, {}, inner);
     IRBuilder builder(unit);
     IRFunction fn;
-    if (!outer.valid() || builder.lower_stmt(outer, fn) || !builder.loops_.empty()) {
+    if (!outer.valid() || !for_no_init.valid() || for_bad_init.valid() || !for_outer.valid() ||
+        builder.lower_stmt(outer, fn) || !builder.loops_.empty() ||
+        builder.lower_stmt(for_outer, fn) || !builder.loops_.empty()) {
         std::cerr << "Nested loop error did not propagate or leaked a loop context\n";
         return false;
     }

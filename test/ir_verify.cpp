@@ -132,6 +132,12 @@ void check_short_circuit_modules() {
         int val_mix(int a, int b) { return (a && b) + (a || b); }
         int val_sc(int a) { return a && 1 / 0; }
         int assign_trunc(int b) { int a = 0; if (a = (b + 4294967296LL)) return 1; return 0; }
+        int for_spin(void) { for (;;) {} }
+        int for_return(void) { for (;;) return 7; }
+        int for_continue_return(void) {
+            for (int i = 0; 1; i = i + 1) { if (i < 3) continue; return i; }
+        }
+        int for_zero(void) { for (int i = 0; 0; 1 / 0) { 1 / 0; } return 8; }
     )");
     TranslationUnit unit;
     Parser parser(files, unit);
@@ -142,7 +148,7 @@ void check_short_circuit_modules() {
     for (const auto mode : {std::optional<eval::EvalMode>{eval::EvalMode::Required},
                             std::optional<eval::EvalMode>{}}) {
         const auto module = IRBuilder(unit, mode).lower_module();
-        if (!module || module.value().functions().size() != 8) {
+        if (!module || module.value().functions().size() != 12) {
             std::cerr << "Failed to lower sc_verify.c\n";
             std::exit(EXIT_FAILURE);
         }

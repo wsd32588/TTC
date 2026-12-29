@@ -244,6 +244,8 @@ private:
     CodeResult<StmtId> if_stmt(TypeId return_type) noexcept;
     /// 解析 while 和 do...while，共用条件与循环体的解析规则。
     CodeResult<StmtId> while_stmt(TypeId return_type) noexcept;
+
+    CodeResult<StmtId> for_stmt(TypeId return_type) noexcept;
     CodeResult<StmtId> loop_body(TypeId return_type) noexcept;
     /// 解析 equality-expression（左结合 ==/!=）。
     CodeResult<ExprId> equality() noexcept;

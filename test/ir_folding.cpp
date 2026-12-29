@@ -138,5 +138,12 @@ int main() {
     if (!check_program_required("int f(void) { do continue; while (1 / 0); return 1; }",
                                 EvalError::DivisionByZero)) ++failures;
     if (!check_program_required("int f(void) { while (0) { 1 / 0; } do ; while (0); return 1; }")) ++failures;
+    if (!check_program_required("int f(void) { for (int i = 0; 0; 1 / 0) { 1 / 0; } return 8; }")) ++failures;
+    if (!check_program_required("int f(void) { for (int i = 0; 1; 1 / 0) return 5; }")) ++failures;
+    if (!check_program_required("int f(void) { for (int i = 0; 1; 1 / 0) { if (i) break; continue; } return 1; }",
+                                EvalError::DivisionByZero)) ++failures;
+    if (!check_program_required("int f(void) { for (;;) return 7; }")) ++failures;
+    if (!check_program_required("int f(void) { for (;;) {} }")) ++failures;
+    if (!check_program_required("int f(void) { for (int i = 0; 1; i = i + 1) { if (i < 3) continue; return i; } }")) ++failures;
     return failures != 0;
 }

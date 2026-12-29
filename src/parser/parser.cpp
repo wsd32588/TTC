@@ -878,6 +878,62 @@ CodeResult<StmtId> Parser::while_stmt(
     return CodeResult<StmtId>::Ok(res);
 }
 
+CodeResult<StmtId> Parser::for_stmt(
+    TypeId return_type
+) noexcept {
+    if (!consume(TokenKind::KwFor)) {
+        return make_error_code(ParserError::ExpectedFor);
+    }
+
+    if (!consume(TokenKind::LParen)) {
+        return make_error_code(ParserError::ExpectedLParen);
+    }
+
+    ScopeGuard guard(scope_);
+
+    StmtId init;
+    if (current_token_.kind == TokenKind::KwInt ||
+        current_token_.kind == TokenKind::KwEnum ||
+        current_token_.kind == TokenKind::KwStruct) {
+        init = TRY(declaration_stmt());
+    } else {
+        init = TRY(expression_stmt());
+    }
+
+    ExprId condition;
+    if (current_token_.kind == TokenKind::Semicolon) {
+        advance();
+    } else {
+        condition = TRY(expr());
+        if (!consume(TokenKind::Semicolon)) {
+            return make_error_code(ParserError::ExpectedSemicolon);
+        }
+    }
+
+    ExprId increment;
+    if (current_token_.kind == TokenKind::RParen) {
+        advance();
+    } else {
+        increment = TRY(expr());
+        if (!consume(TokenKind::RParen)) {
+            return make_error_code(ParserError::ExpectedRParen);
+        }
+    }
+    
+    StmtId body = TRY(loop_body(return_type));
+    if (body.is_invalid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+
+    const StmtId res = unit_.statements.for_stmt(
+        init, condition, increment, body
+    );
+    if (res.is_invalid()) {
+        return make_error_code(ParserError::Invalid);
+    }
+    return CodeResult<StmtId>::Ok(res);
+}
+
 /**
  * @brief 解析形参表并绑定形参变量；() 与 (void) 都产生空形参表。
  *
@@ -1069,6 +1125,8 @@ CodeResult<StmtId> Parser::stmt(TypeId return_type) noexcept {
         if (!id.valid()) return make_error_code(ParserError::Invalid);
         return CodeResult<StmtId>::Ok(id);
     }
+    case TokenKind::KwFor:
+        return for_stmt(return_type);
     default:
         return expression_stmt();
     }

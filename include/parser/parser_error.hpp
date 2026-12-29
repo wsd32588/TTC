@@ -51,6 +51,7 @@ enum class ParserError : std::uint8_t {
     ExpectedWhile,            ///< do 的循环体后缺少 while。
     BreakOutsideLoop,
     ContinueOutsideLoop,
+    ExpectedFor,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -114,4 +115,6 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "break outside loop";
     case ParserError::ContinueOutsideLoop:
         return "continue outside loop";
+    case ParserError::ExpectedFor:
+        return "expected for";
 );

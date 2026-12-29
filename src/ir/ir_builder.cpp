@@ -701,8 +701,92 @@ CodeResult<bool> IRBuilder::lower_stmt(StmtId id, IRFunction& target) {
             else loop.has_continue = true;
             return CodeResult<bool>::Ok(true);
         }
-        case StmtKind::For:
-            return unsupported(TokenKind::KwFor);
+        case StmtKind::For: {
+            const auto& loop = value->for_data;
+            if (loop.init.valid()) {
+                TRY(lower_stmt(loop.init, target));
+            }
+            LabelId condition_label = target.new_label();
+            LabelId step_label = target.new_label();
+            LabelId end_label = target.new_label();
+            if (condition_label.is_invalid() ||
+                step_label.is_invalid() ||
+                end_label.is_invalid()) {
+                return std::make_error_code(std::errc::result_out_of_range);
+            }
+            
+            const InstId cond = target.append(
+                IROpcode::Label,
+                label_of(condition_label)
+            );
+            if (cond.is_invalid()) {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+
+            JumpState state = JumpState::Never;
+            if (loop.condition.valid()) {
+                state = TRY(lower_jump(
+                    loop.condition, false, end_label, target
+                ));
+            }
+            
+            if (state == JumpState::Always) {
+                const InstId end = target.append(
+                    IROpcode::Label,
+                    label_of(end_label)
+                );
+                if (end.is_invalid()) {
+                    return std::make_error_code(std::errc::operation_canceled);
+                }
+
+                return CodeResult<bool>::Ok(false);
+            }
+
+            loops_.push_back({
+                .break_target = end_label,
+                .continue_target = step_label
+            });
+
+            auto result = lower_stmt(loop.body, target);
+            const LoopContext context = loops_.back();
+            loops_.pop_back();
+
+            const bool terminated = TRY(result);
+            if (!terminated || context.has_continue) {
+                // 1. append Label step_label
+                const InstId step = target.append(
+                    IROpcode::Label,
+                    label_of(step_label)
+                );
+                if (step.is_invalid()) {
+                    return std::make_error_code(std::errc::operation_canceled);
+                }
+                // 2. 如果存在 increment，调用 lower_expr()
+                if (loop.increment.valid()) {
+                    TRY(lower_expr(loop.increment, target));
+                }
+
+                const InstId jump = target.append(
+                    IROpcode::Jmp,
+                    label_of(condition_label)
+                );
+                if (jump.is_invalid()) {
+                    return std::make_error_code(std::errc::operation_canceled);
+                }
+            }
+
+            if (state == JumpState::Never && !context.has_break) {
+                return CodeResult<bool>::Ok(true);
+            }
+            const InstId end = target.append(
+                IROpcode::Label,
+                label_of(end_label)
+            );
+            if (end.is_invalid()) {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+            return CodeResult<bool>::Ok(false);
+        }
     }
 
     return CodeResult<bool>::Err(std::make_error_code(

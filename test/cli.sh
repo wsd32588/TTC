@@ -182,3 +182,92 @@ printf '%s\n' 'int main(void) { return 1 && 1 / 0; }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
 printf '%s\n' 'int main(void) { int a = 0; if ((a || 1) && 1 / 0) return 1; return 2; }' > "$work/bad.c"
 check_error 'division by zero' -S "$work/bad.c"
+
+# for 循环：作用域遮蔽、break/continue 步进、子句省略与常量条件短路
+check_both_modes for_normal 10 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 5; i = i + 1) s = s + i;
+    return s;
+}'
+check_both_modes for_expr_init 4 'int main(void) {
+    int i = 0;
+    int s = 0;
+    for (i = 1; i <= 4; i = i + 1) s = s + 1;
+    return s;
+}'
+check_both_modes for_scope 109 'int main(void) {
+    int i = 99;
+    int s = 0;
+    for (int i = 0; i < 5; i = i + 1) s = s + i;
+    return i + s;
+}'
+check_both_modes for_shadow_body 30 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 3; i = i + 1) {
+        int i = 10;
+        s = s + i;
+    }
+    return s;
+}'
+check_both_modes for_continue 8 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 5; i = i + 1) {
+        if (i == 2) continue;
+        s = s + i;
+    }
+    return s;
+}'
+check_both_modes for_break 3 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 10; i = i + 1) {
+        if (i == 3) break;
+        s = s + i;
+    }
+    return s;
+}'
+check_both_modes for_nested 12 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 3; i = i + 1) {
+        for (int j = 0; j < 4; j = j + 1) {
+            if (j == 2) break;
+            s = s + i + j;
+        }
+        s = s + 1;
+    }
+    return s;
+}'
+check_both_modes for_no_step 6 'int main(void) {
+    int s = 0;
+    for (int i = 0; i < 4; ) {
+        s = s + i;
+        i = i + 1;
+    }
+    return s;
+}'
+check_both_modes for_no_cond_break 6 'int main(void) {
+    int s = 0;
+    for (int i = 0; ; i = i + 1) {
+        if (i == 4) break;
+        s = s + i;
+    }
+    return s;
+}'
+check_both_modes for_no_init 3 'int main(void) {
+    int i = 0;
+    for (; i < 3; i = i + 1) ;
+    return i;
+}'
+check_both_modes for_all_empty 7 'int main(void) { for (;;) return 7; }'
+check_both_modes for_continue_return 3 'int main(void) {
+    for (int i = 0; 1; i = i + 1) {
+        if (i < 3) continue;
+        return i;
+    }
+}'
+check_program for_zero 8 'int main(void) { for (int i = 0; 0; 1 / 0) { 1 / 0; } return 8; }'
+printf '%s\n' 'int main(void) { for (int i = 0; i < 3; i = i + 1) {} return i; }' > "$work/bad.c"
+check_error ':1: error: undeclared identifier' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { for (int i = 0; i < 3) {} }' > "$work/bad.c"
+check_error ':1: error: expected ;' -S "$work/bad.c"
+printf '%s\n' 'int main(void) { for (int i = 0; 1; i = i + 1) { 1 / 0; } }' > "$work/bad.c"
+check_error 'division by zero' -S "$work/bad.c"

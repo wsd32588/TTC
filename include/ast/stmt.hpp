@@ -58,6 +58,7 @@ struct Stmt {
         DeclStmt decl;
         IfStmt if_data;
         WhileStmt while_data;
+        ForStmt for_data;
     };
 };
 
@@ -159,6 +160,30 @@ public:
             .kind = StmtKind::Do,
             .while_data = {
                 .condition = condition,
+                .body = body
+            }
+        });
+    }
+
+    [[nodiscard]] StmtId for_stmt(
+        StmtId init,
+        ExprId condition,
+        ExprId increment,
+        StmtId body
+    ) noexcept{
+        if (init.valid() && !get(init)) {
+            return {};
+        }
+        if (!get(body)) {
+            return {};
+        }
+
+        return append({
+            .kind = StmtKind::For,
+            .for_data = {
+                .init = init,
+                .condition = condition,
+                .increment = increment,
                 .body = body
             }
         });
