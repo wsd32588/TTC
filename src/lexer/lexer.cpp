@@ -139,30 +139,19 @@ Token Lexer::scan_token() noexcept {
         return scan_string();
     }
 
-    if (source_.size() - start >= 2) {
-        const std::size_t limit = std::min(max_signal_length, source_.size() - start);
-
-        for (std::size_t length = limit; length > 0; --length) {
-            const auto kind = lookup_signal(source_.substr(start, length));
-            if (kind == TokenKind::Invalid) {
-                continue;
-            }
-
-            for (std::size_t i = 0; i < length; ++i) {
-                advance();
-            }
-            return Token{kind, start, length};
+    const std::size_t limit = std::min(max_signal_length, source_.size() - start);
+    for (std::size_t length = limit; length > 0; --length) {
+        const auto kind = lookup_signal(source_.substr(start, length));
+        if (kind == TokenKind::Invalid) {
+            continue;
         }
 
-        advance();
-        return Token{TokenKind::Invalid, start, 1};
+        for (std::size_t i = 0; i < length; ++i) {
+            advance();
+        }
+        return Token{kind, start, length};
     }
 
     advance();
-    size_t len = pos_ - start;
-    std::string_view text = source_.substr(start, len);
-    res.kind = lookup_signal(text);
-    res.length = len;
-    res.offset = start;
-    return res;
+    return Token{TokenKind::Invalid, start, 1};
 }

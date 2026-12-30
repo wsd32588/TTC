@@ -11,7 +11,7 @@ constexpr std::int64_t repeated = 4294967296LL;
 
 bool matches(const IRFunction& fn, ConstId id, std::uint32_t expected, std::int64_t value) {
     if (id.index != expected || id.index >= fn.consts_.size()) return false;
-    return fn.consts_[id.index] == value;
+    return fn.consts_[id.index] == static_cast<IntegerValue>(value);
 }
 
 bool check_add_constant() {
@@ -20,13 +20,13 @@ bool check_add_constant() {
         repeated, 8589934592LL, repeated, lo - 1, hi + 1, INT64_MIN, INT64_MAX
     };
     for (std::uint32_t i = 0; i < std::size(values); ++i) {
-        const ConstId id = fn.add_constant(values[i]);
+        const ConstId id = fn.add_constant(static_cast<IntegerValue>(values[i]));
         if (!matches(fn, id, i, values[i])) return false;
     }
 
     // 扩容后，旧编号仍须指向原值。相同的值按插入顺序分别编号。
     for (std::uint32_t i = 0; i < 4096; ++i) {
-        if (fn.add_constant(repeated + i).index != std::size(values) + i) return false;
+        if (fn.add_constant(static_cast<IntegerValue>(repeated + i)).index != std::size(values) + i) return false;
     }
     for (std::uint32_t i = 0; i < std::size(values); ++i) {
         if (!matches(fn, ConstId{i}, i, values[i])) return false;
@@ -36,7 +36,7 @@ bool check_add_constant() {
 
 bool unpacked_immediate(const IRFunction& fn, const PackedOperand& packed, std::int64_t expected) {
     const Operand value = fn.unpack_operand(packed.kind, packed.data);
-    return value.kind == OperandKind::Immediate && value.imm == expected;
+    return value.kind == OperandKind::Immediate && value.imm == static_cast<IntegerValue>(expected);
 }
 
 int check_immediates() {
@@ -157,7 +157,9 @@ int check_append() {
 int check_append_constants() {
     IRFunction fn;
     // 一条指令写入两个常量。下一条指令的编号仍由指令表决定。
-    const InstId sum = fn.append(IROpcode::Add, immediate(INT64_MIN), immediate(INT64_MAX));
+    const InstId sum = fn.append(IROpcode::Add,
+                                 immediate(static_cast<IntegerValue>(INT64_MIN)),
+                                 immediate(static_cast<IntegerValue>(INT64_MAX)));
     const InstId ret = fn.append(IROpcode::Ret, result_of(sum));
     if (sum != InstId{0} || ret != InstId{1} || fn.insts_.size() != 2 || fn.consts_.size() != 2) {
         std::cerr << "Expected Add/Ret IDs 0/1 and two constants\n";
@@ -181,7 +183,7 @@ int check_append_arity() {
     for (const auto op : {IROpcode::Mul, IROpcode::Add, IROpcode::Ret, IROpcode::RetNoValue}) {
         IRFunction fn;
         const Operand rhs = op == IROpcode::Ret ? immediate(4) : Operand{};
-        const InstId id = fn.append(op, immediate(repeated), rhs);
+        const InstId id = fn.append(op, immediate(static_cast<IntegerValue>(repeated)), rhs);
         if (id.valid() || !fn.insts_.empty() || !fn.consts_.empty()) {
             std::cerr << "Expected " << ir_opcode_info(op)->spelling
                       << " to reject wrong operand count without modifying either table\n";
@@ -190,7 +192,7 @@ int check_append_arity() {
     }
     IRFunction fn;
     if (fn.append(IROpcode::Ret).valid() ||
-        fn.append(IROpcode::Ret, {}, immediate(repeated)).valid() ||
+        fn.append(IROpcode::Ret, {}, immediate(static_cast<IntegerValue>(repeated))).valid() ||
         fn.append(IROpcode::InValid).valid() ||
         fn.append(IROpcode::RetNoValue) != InstId{0} || !fn.consts_.empty() || fn.insts_.size() != 1 ||
         fn.insts_[0].lhs_kind != OperandKind::Invalid ||

@@ -104,7 +104,7 @@ bool check_local_ids() {
             add.rhs.imm != small || ret.op != IROpcode::Ret ||
             ret.lhs_kind != OperandKind::Result || ret.lhs.result != InstId{0}) return false;
         const auto lhs = fn.unpack_operand(add.lhs_kind, add.lhs);
-        return lhs.kind == OperandKind::Immediate && lhs.imm == large;
+        return lhs.kind == OperandKind::Immediate && lhs.imm == static_cast<IntegerValue>(large);
     };
     return matches(functions[0], 4294967296LL, 1) && matches(functions[1], 8589934592LL, 2);
 }

@@ -57,10 +57,6 @@ inline CodeResult<StackFrame> layout_frame(
     }
 
     const auto raw_size = (slot_count + result_count) * slot_size;
-    if (result_count > max_frame / slot_size) {
-        return std::make_error_code(std::errc::result_out_of_range);
-    }
-
     const auto frame_size = align_up(raw_size, alignment);
     StackFrame res{
         .frame_size = frame_size,

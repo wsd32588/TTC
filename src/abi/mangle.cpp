@@ -4,6 +4,7 @@
 
 #include <string>
 
+namespace {
 void append_source_name(
     std::string &out,
     std::string_view name
@@ -35,6 +36,7 @@ void append_namespace(
     append_namespace(out, namespaces, decl->parent);
     append_source_name(out, decl->name);
 }
+} // namespace
 
 CodeResult<void> append_type(
     std::string& out,
