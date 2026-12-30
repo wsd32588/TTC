@@ -53,6 +53,49 @@ public:
         return id;
     }
 
+    template<typename Visitor>
+    void for_each_named(
+        NamespaceId ns,
+        std::string_view name,
+        Visitor&& visitor
+    ) const {
+        if (ns.is_invalid() || name.empty()) {
+            return;
+        }
+
+        for (std::size_t i = 0; i < functions_.size(); ++i) {
+            const auto& func = functions_[i];
+            if (func.name == name &&
+                func.namespace_id == ns) {
+                visitor(
+                    FuncDeclId{static_cast<std::uint32_t>(i)},
+                    func
+                );
+            }
+        }
+
+        return;
+    }
+
+    [[nodiscard]]FuncDeclId find(
+        NamespaceId ns,
+        std::string_view name
+    ) const noexcept {
+        if (ns.is_invalid() || name.empty()) {
+            return {};
+        }
+
+        for (std::size_t i = 0; i < functions_.size(); ++i) {
+            const auto& func = functions_[i];
+            if (func.name == name &&
+                func.namespace_id == ns) {
+                return FuncDeclId{.index = static_cast<std::uint32_t>(i)};
+            }
+        }
+
+        return {};
+    }
+
     [[nodiscard]] const FunctionDecl* get(FuncDeclId id) const noexcept {
         return id.index < functions_.size() ? &functions_[id.index] : nullptr;
     }
