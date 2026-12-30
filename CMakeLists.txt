@@ -209,6 +209,10 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         add_test(NAME cli.options
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/cli_options.sh"
                     "$<TARGET_FILE:ttc>" "${CMAKE_CURRENT_BINARY_DIR}/Testing/cli-options")
+        add_test(NAME preprocessor.macros
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/macros.sh"
+                    "$<TARGET_FILE:ttc>" "${CMAKE_C_COMPILER}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/Testing/macros")
     endif()
 
     # 这组测试会在本机汇编、链接并执行 TTC 生成的 Linux x86-64 程序。
