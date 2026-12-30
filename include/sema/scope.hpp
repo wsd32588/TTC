@@ -26,7 +26,8 @@ public:
         std::string_view name,
         VarDeclId id
     ) {
-        if (name.empty() || !id.valid()) {
+        assert(!marks_.empty());
+        if (marks_.empty() || name.empty() || !id.valid()) {
             return false;
         }
 

@@ -111,6 +111,12 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_expressions PRIVATE project_warnings ttc_frontend ttc_eval)
     add_test(NAME arithmetic.expressions COMMAND test_expressions)
 
+    add_executable(test_preprocessor test/preprocessor.cpp)
+    target_link_libraries(test_preprocessor PRIVATE project_warnings ttc_frontend)
+    # 单元测试直接验证 push_file 内部路径，不额外扩大 Preprocessor 公开接口。
+    target_compile_options(test_preprocessor PRIVATE -fno-access-control)
+    add_test(NAME preprocessor.core COMMAND test_preprocessor "${CMAKE_CURRENT_BINARY_DIR}")
+
     add_executable(test_functions test/functions.cpp)
     target_link_libraries(test_functions PRIVATE project_warnings ttc_frontend ttc_eval)
     add_test(NAME parser.functions COMMAND test_functions)

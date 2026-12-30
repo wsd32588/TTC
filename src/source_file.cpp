@@ -44,13 +44,13 @@ std::size_t FileTable::size() const noexcept {
 file::FileId FileTable::add(
     std::string path,
     std::string text
-)noexcept {
+) noexcept {
     if (path.empty()) {
         return 0;
     }
 
     const file::FileId fid = files_.size() + 1;
-    files_.emplace_back(SourceFile{path, text, fid});
+    files_.emplace_back(std::move(path), std::move(text), fid);
 
     return fid;
 }
@@ -58,11 +58,11 @@ file::FileId FileTable::add(
 SourcePosition FileTable::find_token(
     std::size_t offset,
     file::FileId fid
-) noexcept {
-    if (fid == 0) {
-        return {0,0};
-    }
+) const noexcept {
     const SourceFile* tmp_file = file(fid);
-    
+    if (tmp_file == nullptr || offset > tmp_file->text().size()) {
+        return {0, 0};
+    }
+
     return tmp_file->position_at(offset);
 }

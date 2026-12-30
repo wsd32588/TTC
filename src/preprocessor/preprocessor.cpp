@@ -22,6 +22,9 @@ bool Preprocessor::open_main_file(
     current_file_ = file;
     lexer_.emplace(file->text(), language_);
     last_source_line_ = 0;
+    active_body_ = {};
+    active_index_ = 0;
+    expansion_site_ = {};
     std::erase_if(macros_, [](const auto& entry) {
         return entry.second.builtin == BuiltinMacro::None;
     });
@@ -112,7 +115,7 @@ bool Preprocessor::push_file(
 
     std::string filename(path);
     std::ifstream file(filename, std::ios::binary);
-    if (file) {
+    if (!file) {
         std::cerr << path << ": error: cannot open input file\n";
         return false;
     }
@@ -136,6 +139,7 @@ bool Preprocessor::push_file(
 
     current_file_ = source;
     lexer_.emplace(source->text(), language_);
+    last_source_line_ = 0;
 
     return true;
 }

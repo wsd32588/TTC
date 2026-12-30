@@ -37,8 +37,9 @@ public:
     const SourceFile* file(file::FileId fid) const noexcept;
     const SourceFile* file(std::string_view path) const noexcept;
     std::size_t size() const noexcept;
-    file::FileId add(std::string path, std::string text)noexcept;
-    SourcePosition find_token(std::size_t offset, file::FileId fid = 0) noexcept;
+    file::FileId add(std::string path, std::string text) noexcept;
+    // fid 无效或 offset 超出文件长度（含 EOF 偏移以内有效）时返回 {0, 0}。
+    SourcePosition find_token(std::size_t offset, file::FileId fid = 0) const noexcept;
 private:
     std::deque<SourceFile> files_{};
 };

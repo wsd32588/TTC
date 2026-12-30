@@ -43,6 +43,11 @@ void dump_ir(
     for (std::size_t i = 0; i < insts.size(); ++i) {
         const IRInst& inst = insts[i];
         const IROpcodeInfo* info = ir_opcode_info(inst.op);
+        assert(info != nullptr && "dump_ir expects valid opcodes");
+        if (!info) {
+            out << "<invalid>\n";
+            continue;
+        }
 
         if (info->has_result) {
             out << '%' << i << " = ";
