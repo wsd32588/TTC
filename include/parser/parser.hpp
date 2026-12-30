@@ -213,9 +213,13 @@ private:
     CodeResult<std::string_view> identifier() noexcept;
     /// 解析 '(' 形参表 ')'，在当前 Scope 绑定形参并返回源码顺序的 VarDeclId 列表。
     CodeResult<std::vector<VarDeclId>> parameter_list() noexcept;
-    /// 解析 primary-expression（整数、标识符或括号表达式）。
+    /// 解析整数或括号表达式。标识符由 postfix 绑定。
     CodeResult<ExprId> primary() noexcept;
-    /// 解析 unary-expression（右结合前缀 + - ! ~ 或 primary）。
+    /// 解析标识符、直接调用或普通 primary。
+    CodeResult<ExprId> postfix() noexcept;
+    /// 已绑定函数名，从左括号开始解析实参。
+    CodeResult<ExprId> call_expr(FuncDeclId callee) noexcept;
+    /// 解析 unary-expression（右结合前缀 + - ! ~ 或 postfix）。
     CodeResult<ExprId> unary() noexcept;
     /// 解析 multiplicative-expression（左结合 * / %）。
     CodeResult<ExprId> multiplicative() noexcept;
@@ -236,6 +240,8 @@ private:
     CodeResult<TypeId> pointer_declarator(TypeId base);
     /// 解析 assignment-expression（左值限制为 DeclRef，右结合）。
     CodeResult<ExprId> assignment() noexcept;
+    /// 解析要求产生值的赋值表达式，拒绝 void 调用。
+    CodeResult<ExprId> value_expr() noexcept;
     /// 解析一个顶层声明（function-definition 或 namespace-definition）。
     CodeResult<void> declaration() noexcept;
     /// 解析 namespace-definition，并在声明体期间切换 current_namespace_。
@@ -263,6 +269,7 @@ private:
     TranslationUnit& unit_;  ///< 输出 AST 与表；调用方拥有，必须比 Parser 活得久。
     Scope scope_;  ///< 函数/块变量绑定；只有进入作用域后才存在 mark。
     std::size_t loop_depth_{};  ///< 只在循环体中允许 break 和 continue。
+    std::vector<ExprId> argument_stack_;  ///< 各层调用临时保存直接实参，返回时恢复长度。
     struct Enumerator {
         std::string_view name;
         int value;

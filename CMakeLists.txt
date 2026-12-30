@@ -115,6 +115,10 @@ if(BUILD_TESTING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(test_functions PRIVATE project_warnings ttc_frontend ttc_eval)
     add_test(NAME parser.functions COMMAND test_functions)
 
+    add_executable(test_calls test/calls.cpp)
+    target_link_libraries(test_calls PRIVATE project_warnings ttc_frontend ttc_eval)
+    add_test(NAME parser.calls COMMAND test_calls)
+
     add_executable(test_indexed_vector test/indexed_vector.cpp)
     target_include_directories(test_indexed_vector PRIVATE include)
     target_link_libraries(test_indexed_vector PRIVATE project_warnings)

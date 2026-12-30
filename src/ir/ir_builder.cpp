@@ -216,6 +216,8 @@ CodeResult<Operand> IRBuilder::lower_expr(
                 values.push_back(slot_of(slots_[node->declaration.index]));
                 works.pop_back();
                 continue;
+            case ExprKind::Call:
+                return std::make_error_code(std::errc::not_supported);
             case ExprKind::Unary: {
                 frame.step = eval::EvalStep::AfterRhs;
                 const auto child_reach = frame.reach;

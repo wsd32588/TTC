@@ -45,10 +45,10 @@
  *
  * expr
  *   └── assignment
- *        ├── equality ──> relational ──> additive ──> multiplicative
- *        │                                              └── unary
- *        │                                                   └── primary
- *        │                                                        └── '(' expr ')'
+ *        ├── logical_or ──> logical_and ──> equality ──> relational
+ *        │    └── additive ──> multiplicative ──> unary ──> postfix
+ *        │         ├── primary ──> '(' expr ')'
+ *        │         └── call_expr ──> value_expr ──> assignment
  *        └── '=' assignment (右递归)
  * @endcode
  *
@@ -57,13 +57,14 @@
  * 实现括号分组。具体文法见各函数定义前的 @par Grammar。
  *
  * @par 运算符优先级与结合性（高到低）
- * primary-expression / 前缀 unary（右结合）
+ * primary-expression / 后缀调用 / 前缀 unary（右结合）
  *   > '*' '/' '%'（左结合）
  *   > '+' '-'（左结合）
  *   > '<' '>' '<=' '>='（左结合）
  *   > '==' '!='（左结合）
+ *   > '&&' > '||'（左结合）
  *   > '='（右结合）
- * 当前没有逻辑与/或、位运算、移位、条件运算符和逗号表达式。
+ * 当前没有位运算、移位、条件运算符和逗号表达式。
  *
  * @par Token 与错误状态
  * advance() 覆盖 current_token_，consume() 合并“匹配并前进”。函数只在匹配
@@ -217,13 +218,12 @@ CodeResult<ExprId> make_binary(
 } // namespace
 
 /**
- * @brief 解析 primary-expression：整数、标识符或括号表达式。
+ * @brief 解析整数或括号表达式。带名字的表达式统一由 postfix 解析。
  *
  * @par Grammar
  * @code
  * primary-expression:
  *     integer-literal
- *     identifier ('.' identifier)?
  *     '(' expression ')'
  *
  * integer-literal:
@@ -237,21 +237,10 @@ CodeResult<ExprId> make_binary(
  * expr()，因此可包含赋值表达式；但在本层不支持十六进制/八进制/二进制整数、
  * 字符/字符串/浮点字面量、作用域限定名、调用或指针成员访问。
  *
- * @pre current_token_ 为 LParen、Identifier 或 Integer 之一。
+ * @pre current_token_ 为 LParen 或 Integer。
  * @post 成功时消费完整 primary-expression；括号情形同时消费匹配的 ')'，但
  *       返回括号内部表达式的 ExprId，不创建 Paren 节点。
- * @return 成功返回表达式编号；缺少 ')'、括号内表达式失败、标识符未在当前
- *         Scope 绑定、整数文本/后缀非法或表追加失败时返回错误。
- * @par Algorithm
- * 1. '('：advance 后递归 expr()，检查 ')' 并 advance，返回内部节点；
- * 2. Identifier：局部对象优先于枚举常量；对象字段解析为独立 DeclRef；
- * 3. Integer：from_chars 按十进制解析数值，余下文本作为后缀交给
- *    decimal_literal_type；全部合法后才 advance 并追加 Integer 节点。
- * @note 标识符在查找失败时不消费 token；整数校验失败也不消费 token，因此
- *       错误位置正好停在字面量/标识符处。括号内已经解析出的节点和 token
- *       不会被回滚。
- * @note 括号仅用于分组，不进入 AST；优先级由树结构体现，dump_expr 不保留括号。
- * @warning 未声明标识符直接报 UndeclaredIdentifier；Parser 不在这里做函数名查找。
+ * @return 表达式编号。括号不产生独立 AST 节点，字面量类型由后缀和数值确定。
  */
 CodeResult<ExprId> Parser::primary() noexcept {
     if (current_token_.kind == TokenKind::LParen) {
@@ -262,30 +251,6 @@ CodeResult<ExprId> Parser::primary() noexcept {
         }
         advance();
         return CodeResult<ExprId>::Ok(inner);
-    }
-
-    if (current_token_.kind == TokenKind::Identifier) {
-        VarDeclId var_id = scope_.lookup(current_token_.text);
-        if (!var_id.valid()) {
-            if (const auto* item = enumerator(current_token_.text)) {
-                advance();
-                return checked_id(unit_.expressions.integer(
-                    static_cast<IntegerValue>(item->value), ast::int_type));
-            }
-            return make_error_code(ParserError::UndeclaredIdentifier);
-        }
-
-        advance();
-
-        const VarDecl* var = unit_.variables.get(var_id);
-        const Type* type = unit_.types.get(var->type);
-        if (type && type->kind == TypeKind::Record) {
-            if (!consume(TokenKind::Dot)) return make_error_code(ParserError::ExpectedMemberAccess);
-            var_id = unit_.variables.field(var_id, TRY(identifier()));
-            if (!var_id.valid()) return make_error_code(ParserError::UnknownMember);
-            var = unit_.variables.get(var_id);
-        }
-        return checked_id(unit_.expressions.decl_ref(var_id, var->type));
     }
 
     if (current_token_.kind != TokenKind::Integer) {
@@ -318,7 +283,7 @@ CodeResult<ExprId> Parser::primary() noexcept {
  * @par Grammar
  * @code
  * unary-expression:
- *     primary-expression
+ *     postfix-expression
  *     '+' unary-expression
  *     '-' unary-expression
  *     '!' unary-expression
@@ -326,12 +291,12 @@ CodeResult<ExprId> Parser::primary() noexcept {
  * @endcode
  *
  * 当前只实现一元 + - ! ~；不支持前缀 ++/--、* / &（解引用/取地址）、sizeof、
- * _Alignof、强制转换，也不实现后缀 ++/--、调用、下标和成员访问。
+ * _Alignof、强制转换，也不实现后缀 ++/--、下标和指针成员访问。
  *
  * @pre current_token_ 可以开始一个 unary-expression。
  * @post 成功时消费恰好一个 unary-expression；遇到不属于本层的 token 时返回，
  *       保留给 additive 等调用方。
- * @return primary 的结果，或新追加的 Unary 节点 ExprId；操作数错误原样传播。
+ * @return postfix 的结果，或新追加的 Unary 节点 ExprId；操作数错误原样传播。
  * @par Algorithm
  * 先读取运算符并 advance，再递归调用 unary() 构造 rhs；这保证 `-!x` 按
  * `-(!x)` 解析。随后取 rhs 的结果类型：`!` 固定为 int，其余调用
@@ -354,6 +319,7 @@ CodeResult<ExprId> Parser::unary() noexcept {
         const ExprId rhs = TRY(unary());
 
         const TypeId operand = unit_.expressions.type_of(rhs);
+        if (operand == ast::void_type) return make_error_code(ParserError::VoidValue);
 
         const TypeId type = op == TokenKind::Bang
             ? ast::int_type
@@ -362,7 +328,7 @@ CodeResult<ExprId> Parser::unary() noexcept {
         return checked_id(unit_.expressions.unary(op, rhs, type));
     }
     default:
-        return primary();
+        return postfix();
     }
 }
 
@@ -451,7 +417,7 @@ CodeResult<ExprId> Parser::assignment() noexcept {
         return make_error_code(ParserError::Invalid);
     }
 
-    const ExprId rhs = TRY(assignment());
+    const ExprId rhs = TRY(value_expr());
 
     return checked_id(unit_.expressions.binary(
         TokenKind::Assign,
@@ -550,7 +516,6 @@ CodeResult<ExprId> Parser::relational() noexcept {
  *     equality-expression '!=' relational-expression
  * @endcode
  *
- * '=='、'!=' 同优先级且左结合，优先级低于关系运算、高于赋值；当前没有
  * '=='、'!=' 同优先级且左结合，优先级低于关系运算、高于逻辑与运算。
  * 相等运算结果类型固定为 int，make_binary 仍要求整数操作数。
  *
@@ -650,6 +615,90 @@ CodeResult<ExprId> Parser::logical_or() noexcept {
 
     return CodeResult<ExprId>::Ok(lhs);
 }
+
+/// 括号和表达式语句允许保留 void 类型，只有使用表达式值的地方才检查。
+CodeResult<ExprId> Parser::value_expr() noexcept {
+    const ExprId id = TRY(assignment());
+    if (unit_.expressions.type_of(id) == ast::void_type) {
+        return make_error_code(ParserError::VoidValue);
+    }
+    return CodeResult<ExprId>::Ok(id);
+}
+
+/**
+ * @brief 解析直接调用的实参列表。
+ * @pre callee 已绑定，当前 token 紧跟函数名。
+ * @post 成功时消费右括号，保留外层的逗号、运算符或分号。
+ */
+CodeResult<ExprId> Parser::call_expr(FuncDeclId callee) noexcept {
+    if (!consume(TokenKind::LParen)) return make_error_code(ParserError::ExpectedLParen);
+
+    // 递归期间只保存下标。内层返回时（包括 TRY 提前返回）恢复外层的实参。
+    struct ArgumentScope {
+        std::vector<ExprId>& stack;
+        std::size_t base = stack.size();
+        ~ArgumentScope() { stack.resize(base); }
+    } scope{argument_stack_};
+
+    if (current_token_.kind != TokenKind::RParen) {
+        do {
+            const ExprId arg = TRY(value_expr());
+            argument_stack_.push_back(arg);
+        } while (consume(TokenKind::Comma));
+    }
+    if (current_token_.kind != TokenKind::RParen) {
+        return make_error_code(ParserError::ExpectedRParen);
+    }
+
+    const auto args = std::span<const ExprId>{argument_stack_}.subspan(scope.base);
+    const auto& fn = *unit_.functions.get(callee);
+    if (args.size() != fn.param_count) {
+        return make_error_code(ParserError::ArgumentCountMismatch);
+    }
+    advance();
+    return checked_id(unit_.expressions.call(callee, args, fn.return_type));
+}
+
+/// 先绑定对象或枚举常量，只有未被遮蔽的函数名才能开始直接调用。
+CodeResult<ExprId> Parser::postfix() noexcept {
+    if (current_token_.kind != TokenKind::Identifier) return primary();
+
+    const auto name = current_token_.text;
+    VarDeclId var_id = scope_.lookup(name);
+    if (var_id.valid()) {
+        advance();
+        const VarDecl* var = unit_.variables.get(var_id);
+        const Type* type = unit_.types.get(var->type);
+        if (type && type->kind == TypeKind::Record) {
+            if (!consume(TokenKind::Dot)) return make_error_code(ParserError::ExpectedMemberAccess);
+            var_id = unit_.variables.field(var_id, TRY(identifier()));
+            if (!var_id.valid()) return make_error_code(ParserError::UnknownMember);
+            var = unit_.variables.get(var_id);
+        }
+        if (current_token_.kind == TokenKind::LParen) return make_error_code(ParserError::NotCallable);
+        return checked_id(unit_.expressions.decl_ref(var_id, var->type));
+    }
+    if (const auto* item = enumerator(name)) {
+        advance();
+        if (current_token_.kind == TokenKind::LParen) return make_error_code(ParserError::NotCallable);
+        return checked_id(unit_.expressions.integer(
+            static_cast<IntegerValue>(item->value), ast::int_type));
+    }
+
+    // 暂不做重载决议。不能因声明顺序不同而静默绑定第一个候选。
+    FuncDeclId callee;
+    bool multiple = false;
+    unit_.functions.for_each_named(current_namespace_, name,
+        [&](FuncDeclId id, const FunctionDecl&) {
+            if (callee.valid()) multiple = true;
+            callee = id;
+        });
+    if (!callee.valid()) return make_error_code(ParserError::UndeclaredIdentifier);
+    if (multiple) return make_error_code(ParserError::OverloadUnsupported);
+    advance();
+    return call_expr(callee);
+}
+
 /**
  * @brief 解析 identifier 并返回其源码文本视图。
  *
@@ -664,7 +713,7 @@ CodeResult<ExprId> Parser::logical_or() noexcept {
  *       string_view 借用当前 token 的 text（通常来自 FileTable 源码缓冲区）。
  * @return 成功返回名字视图；否则返回 ExpectedIdentifier，且不消费 token。
  * @note 这里不查作用域、不检查保留名；声明名与参数名由调用方决定绑定语义。
- *       表达式中的标识符由 primary() 直接查找 Scope，不走这个辅助函数。
+ *       表达式中的标识符由 postfix() 直接查找 Scope，不走这个辅助函数。
  * @warning 返回的视图与 token 文本共享生命周期：必须保证 FileTable（以及未来
  *          可能合成名字的 Arena）在存储该名字的 AST 被读取前仍然存活。
  */
@@ -783,7 +832,7 @@ CodeResult<StmtId> Parser::if_stmt(
         return make_error_code(ParserError::ExpectedLParen);
     }
 
-    const ExprId condition = TRY(expr());
+    const ExprId condition = TRY(value_expr());
 
     if (!consume(TokenKind::RParen)) {
         return make_error_code(ParserError::ExpectedRParen);
@@ -854,7 +903,7 @@ CodeResult<StmtId> Parser::while_stmt(
     if (!consume(TokenKind::LParen))
         return make_error_code(ParserError::ExpectedLParen);
 
-    const ExprId condition = TRY(expr());
+    const ExprId condition = TRY(value_expr());
 
     if (!consume(TokenKind::RParen))
         return make_error_code(ParserError::ExpectedRParen);
@@ -904,7 +953,7 @@ CodeResult<StmtId> Parser::for_stmt(
     if (current_token_.kind == TokenKind::Semicolon) {
         advance();
     } else {
-        condition = TRY(expr());
+        condition = TRY(value_expr());
         if (!consume(TokenKind::Semicolon)) {
             return make_error_code(ParserError::ExpectedSemicolon);
         }
@@ -1241,7 +1290,7 @@ CodeResult<StmtId> Parser::expression_stmt() noexcept {
  * @return StmtId；失败时按情况返回 ExpectedReturn、ExpectedExpression、
  *         ReturnValueInVoid、ExpectedSemicolon 或表错误。
  * @par Algorithm
- * 消费 'return'；仅当返回类型非 void 时解析完整 expr() 作为返回值。随后要求
+ * 消费 'return'；仅当返回类型非 void 时调用 value_expr() 取得返回值。随后要求
  * 分号；void 函数若在 return 后看到表达式起始 token（既非 '}' 也非 End），
  * 不解析该表达式而返回 ReturnValueInVoid；否则按缺少分号返回 ExpectedSemicolon。
  * @note StmtKind::Return 不保存返回类型；类型由调用上下文提供。解析器也不验证
@@ -1257,7 +1306,7 @@ CodeResult<StmtId> Parser::return_stmt(TypeId return_type) noexcept {
     // return; 没有表达式，保留默认的无效 ExprId。
     ExprId value{};
     if (return_type != ast::void_type) {
-        value = TRY(expr());
+        value = TRY(value_expr());
     }
     if (!consume(TokenKind::Semicolon)) {
         if (return_type == ast::void_type && current_token_.kind != TokenKind::RBrace &&
@@ -1453,7 +1502,7 @@ CodeResult<StmtId> Parser::declaration_stmt() noexcept {
     ExprId initializer{};
 
     if (consume(TokenKind::Assign)) {
-        initializer = TRY(assignment());
+        initializer = TRY(value_expr());
     }
 
     if (!consume(TokenKind::Semicolon)) {
@@ -1481,7 +1530,7 @@ CodeResult<StmtId> Parser::declaration_stmt() noexcept {
  * @par Algorithm
  * Prefix/Infix/Postfix 使用 traverse_ast 的对应顺序和普通节点 visitor；
  * SExpr 使用 VisitEvent 的 Enter/Between/Leave 事件构造括号前缀表示。
- * visitor 对 Integer 打印数值、DeclRef 查 VarDecl 打印名字、其余节点打印
+ * visitor 对 Integer 打印数值、DeclRef 和 Call 打印绑定的名字、运算符打印
  * token_spelling(op)。traverse_ast 用显式工作栈，因此深表达式不会占用
  * C++ 调用栈。
  * @note Prefix/Infix/Postfix 分别先输出 "PreOrder: \n"、"InOrder: \n"、
@@ -1496,38 +1545,39 @@ CodeResult<void> Parser::dump_expr(ExprId root, DumpFormat format, std::ostream&
             out << object->name << '.';
         out << decl->name;
     };
-    auto visitor = [&print_name, &out](const Expr& node) {
-        if (node.kind == ExprKind::Integer) {
-            out << node.integer_value << ' ';
-        } else if (node.kind == ExprKind::DeclRef) {
-            print_name(node.declaration);
-            out << ' ';
+    auto print_op = [this, &out](const Expr& node) {
+        if (node.kind == ExprKind::Call) {
+            out << unit_.functions.get(node.call.callee)->name;
         } else {
-            out << token_spelling(node.op) << ' ';
+            out << token_spelling(node.op);
         }
     };
-
-    auto visit = [&print_name, &out](const Expr& node, VisitEvent event) {
+    auto visitor = [&print_name, &print_op, &out](const Expr& node) {
         if (node.kind == ExprKind::Integer) {
-            if (event == VisitEvent::Enter) {
+            out << node.integer_value;
+        } else if (node.kind == ExprKind::DeclRef) {
+            print_name(node.declaration);
+        } else {
+            print_op(node);
+        }
+        out << ' ';
+    };
+
+    auto visit = [root, &print_name, &print_op, &out](ExprId id, const Expr& node, VisitEvent event) {
+        if (event == VisitEvent::Enter) {
+            // 每个子表达式前加一个空格，零实参调用也不会产生尾随空格。
+            if (id != root) out << ' ';
+            if (node.kind == ExprKind::Integer) {
                 out << static_cast<std::int64_t>(node.integer_value);
+            } else if (node.kind == ExprKind::DeclRef) {
+                print_name(node.declaration);
+            } else {
+                out << '(';
+                print_op(node);
             }
-            return;
-        }
-        if (node.kind == ExprKind::DeclRef) {
-            if (event == VisitEvent::Enter) print_name(node.declaration);
-            return;
-        }
-        switch (event) {
-        case VisitEvent::Enter:
-            out << '(' << token_spelling(node.op) << ' ';
-            break;
-        case VisitEvent::Between:
-            if (node.kind == ExprKind::Binary) out << ' ';
-            break;
-        case VisitEvent::Leave:
+        } else if (event == VisitEvent::Leave &&
+                   node.kind != ExprKind::Integer && node.kind != ExprKind::DeclRef) {
             out << ')';
-            break;
         }
     };
 

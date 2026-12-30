@@ -103,7 +103,7 @@ CodeResult<StmtId> Parser::record_local(const TagDecl& tag) noexcept {
                 value = unit_.expressions.integer(0, ast::int_type);
                 if (!value.valid()) return make_error_code(ParserError::OutOfMemory);
             } else {
-                value = TRY(assignment());
+                value = TRY(value_expr());
                 if (!consume(TokenKind::Comma) && current_token_.kind != TokenKind::RBrace)
                     return make_error_code(ParserError::InvalidInitializer);
             }

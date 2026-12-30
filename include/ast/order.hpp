@@ -83,7 +83,15 @@ CodeResult<void> traverse_ast(const ExprTable& table, ExprId root, F&& visitor) 
                    (Order == TraversalOrder::PostOrder && event == VisitEvent::Leave)) {
             TRY_VOID(visit(id, *node));
         }
-        if (child.valid()) work.push_back({child});
+        if (event == VisitEvent::Between && node->kind == ExprKind::Call) {
+            // 调用在 Between 访问函数名，随后按源码顺序访问所有实参。
+            const auto args = table.arguments(id);
+            for (auto it = args.rbegin(); it != args.rend(); ++it) {
+                work.push_back({*it});
+            }
+        } else if (child.valid()) {
+            work.push_back({child});
+        }
     }
     return CodeResult<void>::Ok();
 }

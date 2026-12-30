@@ -52,6 +52,10 @@ enum class ParserError : std::uint8_t {
     BreakOutsideLoop,
     ContinueOutsideLoop,
     ExpectedFor,
+    NotCallable,
+    ArgumentCountMismatch,
+    VoidValue,
+    OverloadUnsupported,
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",
@@ -117,4 +121,12 @@ DEFINE_ERROR_ENUM(ParserError, "parser",
         return "continue outside loop";
     case ParserError::ExpectedFor:
         return "expected for";
+    case ParserError::NotCallable:
+        return "called object is not a function";
+    case ParserError::ArgumentCountMismatch:
+        return "wrong number of arguments in function call";
+    case ParserError::VoidValue:
+        return "void expression used where a value is required";
+    case ParserError::OverloadUnsupported:
+        return "overloaded function calls are not supported";
 );

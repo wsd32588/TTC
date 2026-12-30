@@ -150,6 +150,7 @@ CodeResult<bool> try_fold_node(ExprTable& table, ExprId id, EvalMode mode) noexc
     switch (node->kind) {
     case ExprKind::Integer:
     case ExprKind::DeclRef:
+    case ExprKind::Call:
         return CodeResult<bool>::Ok(false);
     case ExprKind::Unary:
     case ExprKind::Binary:
@@ -208,6 +209,7 @@ CodeResult<void> run_stack(
             switch (node->kind) {
             case ExprKind::Integer:
             case ExprKind::DeclRef:
+            case ExprKind::Call: // 调用可能有副作用，常量折叠保留整次调用。
                 break;
             case ExprKind::Unary:
                 frame.step = EvalStep::AfterRhs;
@@ -266,16 +268,16 @@ CodeResult<IntegerValue> eval_expr(const ExprTable& table, ExprId root) noexcept
 
         return eval_binary(type, node->op, lhs, rhs);
     }
-    case ExprKind::DeclRef: {
-
-    }
+    case ExprKind::DeclRef:
+    case ExprKind::Call:
+        break;
     }
     return make_error_code(EvalError::InvalidExpression);
 }
 
 CodeResult<IntegerValue> stack_eval(const ExprTable& table, ExprId root, EvalContext& ctx) noexcept {
     auto finish = [&](EvalFrame, const Expr& node) -> CodeResult<void> {
-        if (node.kind == ExprKind::DeclRef) {
+        if (node.kind == ExprKind::DeclRef || node.kind == ExprKind::Call) {
             return make_error_code(EvalError::InvalidExpression);
         }
         const TypeId type = sema::operand_type(table, node);
