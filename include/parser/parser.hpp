@@ -20,7 +20,10 @@
  * - current_token_：当前 PPToken，所有语法决策的唯一视点；
  * - current_namespace_：当前所在命名空间（命名空间定义期间临时切换）；
  * - unit_：调用方拥有的 AST 输出；
- * - scope_：当前函数/块作用域的变量绑定，支持内层遮蔽。
+ * - scope_：当前函数/块/循环头作用域的变量绑定，支持内层遮蔽；
+ * - loop_depth_：正在解析的循环体层数，只有大于 0 时 break/continue 合法；
+ * - argument_stack_：嵌套直接调用期间暂存各层直接实参，退出调用时恢复长度；
+ * - enumerators_：文件作用域的枚举常量名到 int 值表，仅在 Parser 解析期使用。
  *
  * @par TranslationUnit 拥有的数据
  * functions、statements、expressions、variables、types、namespaces 六张表，
@@ -43,7 +46,8 @@
  * 其存储必须延长到 TranslationUnit 使用期结束。
  *
  * @warning 一个 Parser 实例预期只打开一个主文件；open_main_file 只重置
- * Preprocessor 的文件状态，不重置已有的 scope_、current_namespace_ 或 AST 表。
+ * Preprocessor 的文件/词法状态（含宏定义和展开栈，仅保留内建宏），不重置已有的
+ * scope_、loop_depth_、argument_stack_、enumerators_、current_namespace_ 或 AST 表。
  * 进入任何需要 bind 的作用域前，必须已有有效的 Scope mark。
  */
 
@@ -83,11 +87,12 @@ enum class DumpFormat : std::uint8_t {
  * @invariant arena_ 声明在 preprocessor_ 之前，preprocessor_ 借用 arena_ 与
  *           FileTable；unit_ 引用的 TranslationUnit 必须比 Parser 活得久。
  * @invariant 已追加到 TranslationUnit 各表的节点/声明不会因后续解析失败而
- *           回滚；错误返回时只通过 ScopeGuard/NamespaceGuard 恢复作用域和
- *           命名空间状态，token 与表内容保留失败前的部分结果。
+ *           回滚；错误返回时只恢复作用域、命名空间、实参临时栈与循环体深度
+ *           （ScopeGuard、NamespaceGuard、call_expr 的局部清理和 loop_body），
+ *           token 与表内容保留失败前的部分结果。
  * @note 具体文法、失败时 token 位置和算法见 src/parser/parser.cpp 中的定义。
- * @warning Scope::bind 依赖进入作用域时压入的 mark；Parser 只在函数或块
- *          作用域内绑定名字。默认构造的 Scope 没有 mark。
+ * @warning Scope::bind 依赖进入作用域时压入的 mark；Parser 只在函数、复合语句块
+ *          或 for 循环头作用域内绑定名字。默认构造的 Scope 没有 mark。
  */
 class Parser {
 public:
@@ -112,8 +117,9 @@ public:
      *         失败返回 false，current_token_ 保持原值。
      * @pre path 已通过 FileTable::add 登记；Preprocessor 不在这里访问文件系统。
      * @post 成功时 token 流位于文件开头；不解析任何产生式。
-     * @note 只重置 Preprocessor 的文件/词法状态；scope_、current_namespace_ 和
-     *       翻译单元表不变。
+     * @note 只重置 Preprocessor 的文件/词法状态（清空现有宏定义和展开栈，保留
+     *       内建宏）；scope_、loop_depth_、argument_stack_、enumerators_、
+     *       current_namespace_ 和翻译单元表不变。
      */
     bool open_main_file(std::string_view path) {
         if (!preprocessor_.open_main_file(path)) {
@@ -145,7 +151,7 @@ public:
     /**
      * @brief 只解析 additive-expression 层级。
      * @pre current_token_ 指向 multiplicative-expression 起点。
-     * @post 成功时消费加减链；遇到比较、相等、赋值或其他层级 token 时停止且不消费。
+     * @post 成功时消费加减链；遇到比较、相等、逻辑、赋值或其他层级 token 时停止且不消费。
      * @return additive-expression 的 ExprId；左结合，失败位置见 parser.cpp。
      */
     CodeResult<ExprId> additive() noexcept;
@@ -156,7 +162,10 @@ public:
      * @pre current_token_ 指向语句起点。
      * @post 成功时消费完整语句，current_token_ 指向其后的第一个未消费 Token。
      * @return StmtId；失败时按遇到的位置返回错误，已消费 token 不恢复。
-     * @note 只有复合语句分支会进入/离开 ScopeGuard；return_type 不会写入 Stmt 节点。
+     * @note '{' 分支会进入/离开 ScopeGuard，for 语句分支由 for_stmt 建立循环头
+     *       作用域；单条 return/if/while/do/expression 分支不隐式创建作用域。
+     *       break/continue 只在 loop_depth_ > 0 时被接受。return_type 会传给
+     *       return/if/while/do/for 和嵌套块，但不会写入 Stmt 节点。
      */
     CodeResult<StmtId> stmt(TypeId return_type = ast::int_type) noexcept;
     /**
@@ -165,6 +174,10 @@ public:
      * @post 成功时消费返回类型、名字、形参表和完整复合语句；在 functions 表末尾追加函数。
      * @return FuncDeclId；函数体解析完成后才追加，因此失败时通常不会新增函数。
      * @note 当前只支持 int/void 返回类型和带花括号的定义；不解析原型、函数指针或返回指针。
+     *       函数名不加入 Scope；函数体在 FuncTable 中查不到当前函数，因此递归和
+     *       先调用后定义均不支持。
+     * @warning Parser 不拒绝同一命名空间内的重复函数定义；解析期调用遇到多个同名候选
+     *          时返回 OverloadUnsupported，而不会按声明顺序选择。
      */
     CodeResult<FuncDeclId> function_definition() noexcept;
     /**
@@ -172,7 +185,7 @@ public:
      * @pre 已调用 open_main_file 且 current_token_ 为第一个 token。
      * @post 成功时 current_token_ 为 End；消费所有顶层声明；不要求也不消费额外 token。
      * @return 成功 Ok；失败返回首个错误，current_token_ 停在出错 token。
-     * @note 顶层只接受函数定义和命名空间定义；空文件成功。
+     * @note 顶层只接受函数定义、C 标签定义和命名空间定义；空文件成功。
      */
     CodeResult<void> translation_unit() noexcept;
 
@@ -184,6 +197,8 @@ public:
      * @return 成功 Ok；root 无效、表遍历失败或 format 非法时返回错误码。
      * @pre root 及树中编号在本 TranslationUnit 内有效；out 可写。
      * @post 不修改 Parser/TU/current_token_，不消费 token；采用工作栈遍历，避免深树递归。
+     * @note Call 的直接实参保存在 ExprTable 的实参区间中而不是 Expr::children 里，
+     *       traverse_ast 会按源码顺序遍历它们；Call 节点的 Expr::first 恒为无效。
      * @warning 输出由 traverse_ast 的事件顺序驱动；SExpr 对超出 int64 的整数按有符号
      *          转换输出，而 Prefix/Infix/Postfix 按 IntegerValue（uint64）输出。
      */
@@ -211,13 +226,13 @@ private:
     }
     /// 解析 identifier：当前必须为 Identifier，消费并返回借用源码的 string_view。
     CodeResult<std::string_view> identifier() noexcept;
-    /// 解析 '(' 形参表 ')'，在当前 Scope 绑定形参并返回源码顺序的 VarDeclId 列表。
+    /// 解析 '(' 形参表 ')'，在当前 Scope 绑定形参并返回源码顺序的 VarDeclId 列表；() 与 (void) 为空表。
     CodeResult<std::vector<VarDeclId>> parameter_list() noexcept;
-    /// 解析整数或括号表达式。标识符由 postfix 绑定。
+    /// 解析十进制整数或括号表达式。标识符、成员访问和直接调用由 postfix 处理。
     CodeResult<ExprId> primary() noexcept;
-    /// 解析标识符、直接调用或普通 primary。
+    /// 解析标识符引用、记录成员访问、枚举常量或直接函数调用；名字按 Scope → 枚举 → 当前命名空间函数查找。
     CodeResult<ExprId> postfix() noexcept;
-    /// 已绑定函数名，从左括号开始解析实参。
+    /// 已绑定函数名，从左括号开始解析实参并校验个数；结果产生 Call 节点。
     CodeResult<ExprId> call_expr(FuncDeclId callee) noexcept;
     /// 解析 unary-expression（右结合前缀 + - ! ~ 或 postfix）。
     CodeResult<ExprId> unary() noexcept;
@@ -227,8 +242,9 @@ private:
     CodeResult<StmtId> return_stmt(TypeId return_type) noexcept;
     /// 解析文件作用域的具名 enum 或 struct 定义。
     CodeResult<void> tag_definition() noexcept;
+    /// 将局部 struct 对象展开为字段声明组，并绑定对象名。
     CodeResult<StmtId> record_local(const TagDecl& tag) noexcept;
-    /// 解析局部 int 或具名标签声明。
+    /// 解析局部 int、enum 或 struct 声明。
     CodeResult<StmtId> declaration_stmt() noexcept;
     /// 解析 expression-statement（expression ';'）。
     CodeResult<StmtId> expression_stmt() noexcept;
@@ -238,11 +254,11 @@ private:
     CodeResult<TypeId> type_specifier();
     /// 在既有类型上消费零个或多个 '*'，返回指针类型（TypeTable 可复用）。
     CodeResult<TypeId> pointer_declarator(TypeId base);
-    /// 解析 assignment-expression（左值限制为 DeclRef，右结合）。
+    /// 解析 assignment-expression（左值限制为 DeclRef，右结合；右值经 value_expr 拒绝 void）。
     CodeResult<ExprId> assignment() noexcept;
-    /// 解析要求产生值的赋值表达式，拒绝 void 调用。
+    /// 解析要求产生值的赋值表达式；结果类型为 void 时返回 VoidValue。
     CodeResult<ExprId> value_expr() noexcept;
-    /// 解析一个顶层声明（function-definition 或 namespace-definition）。
+    /// 解析一个顶层声明（function-definition、namespace-definition 或 C 标签定义）。
     CodeResult<void> declaration() noexcept;
     /// 解析 namespace-definition，并在声明体期间切换 current_namespace_。
     CodeResult<void> namespace_definition() noexcept;
@@ -250,16 +266,17 @@ private:
     CodeResult<StmtId> if_stmt(TypeId return_type) noexcept;
     /// 解析 while 和 do...while，共用条件与循环体的解析规则。
     CodeResult<StmtId> while_stmt(TypeId return_type) noexcept;
-
+    /// 解析 for 语句；循环头有独立作用域，条件/增量可省略。
     CodeResult<StmtId> for_stmt(TypeId return_type) noexcept;
+    /// 在递增 loop_depth_ 的状态下解析循环体，返回后恢复计数。
     CodeResult<StmtId> loop_body(TypeId return_type) noexcept;
     /// 解析 equality-expression（左结合 ==/!=）。
     CodeResult<ExprId> equality() noexcept;
     /// 解析 relational-expression（左结合的小于/大于/小于等于/大于等于运算）。
     CodeResult<ExprId> relational() noexcept;
-    
+    /// 解析 logical-and-expression（左结合 &&）。
     CodeResult<ExprId> logical_and() noexcept;
-    
+    /// 解析 logical-or-expression（左结合 ||）。
     CodeResult<ExprId> logical_or() noexcept;
 
     Arena arena_{};  ///< Parser 生存期内存；供 Preprocessor 保存宏数据/合成 token。
@@ -267,13 +284,14 @@ private:
     PPToken current_token_{TokenKind::Invalid};  ///< 当前 token；由 open_main_file/advance 设置。
     NamespaceId current_namespace_;  ///< 当前命名空间；由 NamespaceGuard 临时切换并恢复。
     TranslationUnit& unit_;  ///< 输出 AST 与表；调用方拥有，必须比 Parser 活得久。
-    Scope scope_;  ///< 函数/块变量绑定；只有进入作用域后才存在 mark。
-    std::size_t loop_depth_{};  ///< 只在循环体中允许 break 和 continue。
-    std::vector<ExprId> argument_stack_;  ///< 各层调用临时保存直接实参，返回时恢复长度。
+    Scope scope_;  ///< 函数/块/for 循环头的变量绑定；只有进入作用域后才存在 mark。
+    std::size_t loop_depth_{};  ///< 正在解析的循环体层数；只有大于 0 时允许 break/continue。
+    std::vector<ExprId> argument_stack_;  ///< 嵌套调用暂存各层直接实参；退出调用时恢复长度。
     struct Enumerator {
-        std::string_view name;
-        int value;
+        std::string_view name;  ///< 枚举常量名，借用源码缓冲区。
+        int value;              ///< 已应用显式符号与缺省自增后的值，解析期查重与查找使用。
     };
+    /// 在文件作用域枚举常量表中按名字线性查找；未找到返回 nullptr。
     const Enumerator* enumerator(std::string_view name) const noexcept;
-    std::vector<Enumerator> enumerators_; // 文件作用域，查找时局部变量优先
+    std::vector<Enumerator> enumerators_;  ///< 文件作用域枚举常量；查找时局部变量优先，仅 Parser 解析期有效。
 };

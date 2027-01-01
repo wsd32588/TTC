@@ -25,3 +25,6 @@ IROPCODE(Jmp,       jmp,       1,   false,  false,  true)   // 跳到 lhs
 IROPCODE(BrZero,    zero,      2,   false,  false,  true)   // lhs 为零时跳到 rhs，否则顺序进入下一块
 IROPCODE(Ret,       ret,       1,   false,  false,  true)   // 返回 lhs
 IROPCODE(RetNoValue, ret_void,  0,   false,  false,  true)   // 无返回值
+
+IROPCODE(Call,     call,      1, true,  false, false)
+IROPCODE(CallVoid, call_void, 1, false, false, false)

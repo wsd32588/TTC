@@ -1,3 +1,16 @@
+/**
+ * @file builtin_type.def
+ * @brief 内置类型 X-Macro 表：枚举名、TypeId 常量、C 类型和整数转换等级。
+ *
+ * 每个表项同时用于生成 ast::BuiltinType、ast::id 类型常量、类型名数组和平台
+ * 布局相关表，四个字段依次是枚举名、TypeId 常量、C 类型拼写、整数转换等级；
+ * rank 为 0 表示不参与整数提升。
+ *
+ * @par 设计约束
+ * 编号直接作为 TypeId 前缀（[0, builtin_type_count)），新增类型必须追加到末尾，
+ * 不要在中间插入或改序，否则会改变已有 TypeId 数值。标准整数别名由平台生成的
+ * target_alias.def 映射到这些内置类型；这里的登记本身不扩大 Parser 接受的语法。
+ */
 // 枚举名、TypeId 常量、C 类型、整数转换等级（0 表示不适用）。新增类型放在末尾以保持编号。
 BUILTIN_TYPE(Int,    int_type,    int,    3)
 BUILTIN_TYPE(Void,   void_type,   void,   0)

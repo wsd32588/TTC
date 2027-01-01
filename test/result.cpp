@@ -1,5 +1,5 @@
 #include "lib/result.hpp"
-
+#include <cstdint>
 #include <cassert>
 #include <memory>
 #include <string>
