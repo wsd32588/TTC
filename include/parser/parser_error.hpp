@@ -23,39 +23,39 @@
 enum class ParserError : std::uint8_t {
     ExpectedReturn = 1,       ///< return_stmt 入口不是 'return'。
     ExpectedExpression,       ///< primary/表达式起点无法构成表达式，或整数字面量/后缀非法。
-    ExpectedSemicolon,        ///< return/表达式/声明缺少分号。
-    ExpectedLParen,           ///< if 条件或形参表缺少 '('。
-    ExpectedRParen,           ///< 括号表达式、if 条件或形参表缺少 ')'。
-    ExpectedLBrace,           ///< 函数体、复合语句或命名空间体缺少 '{'。
-    ExpectedRBrace,           ///< 命名空间体在到达文件尾前缺少 '}'。
+    ExpectedSemicolon,        ///< return、表达式、局部/标签声明、do...while 尾、for 头或 break/continue 缺少 ';'。
+    ExpectedLParen,           ///< 函数调用、if/while/do/for 条件或形参表缺少 '('。
+    ExpectedRParen,           ///< 括号表达式、函数调用、if/while/do/for 条件或形参表缺少 ')'。
+    ExpectedLBrace,           ///< struct/enum 标签体、局部 struct 初始化器、函数体、复合语句或命名空间体缺少 '{'。
+    ExpectedRBrace,           ///< enum 标签体或命名空间体缺少 '}'（复合语句在文件尾缺 '}' 用 UnexpectedEnd）。
     UnexpectedToken,          ///< 通用非法 token 错误码；当前解析路径未直接返回。
     UnexpectedEnd,            ///< 复合语句在到达文件尾前缺少 '}'。
-    OutOfMemory,              ///< checked_id 把无效表达式编号映射为内存/编号错误。
+    OutOfMemory,              ///< 表达式节点或 record_local 的对象/字段创建失败；checked_id 把无效 ExprId 也映射到这里，不一定是真正内存耗尽。
     NullExpr,                 ///< 通用空表达式错误码；当前解析路径未直接返回。
-    Invalid,                  ///< 通用状态或局部语义错误，具体触发点见 parser.cpp。
-    ExpectedInt,              ///< type_specifier 未匹配到受支持的基本类型。
+    Invalid,                  ///< 通用状态或局部语义错误：赋值左值不是 DeclRef、通常算术转换失败、重复局部绑定、void 形参位置、表追加失败等。
+    ExpectedInt,              ///< type_specifier 未匹配到受支持的基本类型，或 struct 字段不是 int。
     ExpectedIdentifier,       ///< identifier() 期望 Identifier。
     ExpectedReturnType,       ///< 函数定义开头既不是 'int' 也不是 'void'。
     ReturnValueInVoid,        ///< void 函数返回形式后出现了表达式。
     MainMustReturnInt,        ///< 全局命名空间的 main 返回类型不是 int。
     DuplicateParameter,       ///< 同一形参表内出现重复名字。
-    UndeclaredIdentifier,     ///< 表达式中的标识符在当前作用域没有绑定。
-    DuplicateTag,
-    UnknownTag,
-    DuplicateMember,
-    UnknownMember,
-    ExpectedMemberAccess,
-    InvalidEnumerator,
-    DuplicateName,
-    InvalidInitializer,
+    UndeclaredIdentifier,     ///< 表达式中的标识符既不在当前作用域，也不是枚举常量或当前命名空间中的函数。
+    DuplicateTag,             ///< struct/enum 标签重定义（C 的标签共用一个命名空间）。
+    UnknownTag,               ///< 局部声明引用了不存在的 struct/enum 标签，或标签种类不匹配。
+    DuplicateMember,          ///< 同一 struct 内字段重名。
+    UnknownMember,            ///< 记录对象后引用了不存在的字段。
+    ExpectedMemberAccess,     ///< 记录类型变量后缺少 '.'。
+    InvalidEnumerator,        ///< 枚举项显式值不是不带前导零的十进制整数，或超出 int 范围。
+    DuplicateName,            ///< 枚举常量重名/与函数名冲突，或局部 struct 对象名在当前作用域重复。
+    InvalidInitializer,       ///< 局部 struct 初始化器缺逗号、字段过多或缺少 '}'。
     ExpectedWhile,            ///< do 的循环体后缺少 while。
-    BreakOutsideLoop,
-    ContinueOutsideLoop,
-    ExpectedFor,
-    NotCallable,
-    ArgumentCountMismatch,
-    VoidValue,
-    OverloadUnsupported,
+    BreakOutsideLoop,         ///< break 出现在循环体外（loop_depth_ 为 0）。
+    ContinueOutsideLoop,      ///< continue 出现在循环体外（loop_depth_ 为 0）。
+    ExpectedFor,              ///< for_stmt 入口不是 'for'。
+    NotCallable,              ///< 标量变量、记录字段或枚举常量后跟 '('，尝试调用非函数名。
+    ArgumentCountMismatch,    ///< 直接调用的实参数量与函数形参数量不一致。
+    VoidValue,                ///< void 表达式用于需要值的位置（赋值右值、初始化器、实参、条件、返回值和一元运算操作数）。
+    OverloadUnsupported,      ///< 当前命名空间内存在多个同名函数候选，暂不做重载决议。
 };
 
 DEFINE_ERROR_ENUM(ParserError, "parser",

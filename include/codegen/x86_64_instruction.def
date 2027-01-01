@@ -1,46 +1,75 @@
+/**
+ * @file x86_64_instruction.def
+ * @brief x86-64 目标操作码表：供 Opcode、拼写表和 MInst 工厂三处 X-macro 展开。
+ *
+ * 每一行 INSTRUCTION(name, str, form) 定义一个操作码：name 同时是 Opcode 枚举
+ * 值和 MInst 工厂名，str 是 GNU as Intel 语法拼写，form 选择工厂形状（None/
+ * Reg/RegReg/Shift/RegMem/MemReg/Label/Pending）。表本身不含代码逻辑。
+ *
+ * @par 数据所有权
+ * 本文件不声明变量或运行时数据；预处理时被文本包含到 x86_64_instruction.hpp
+ * 的枚举、拼写数组和类工厂声明中，每个条目只存在于那些静态/编译期结构里。
+ *
+ * @par 与其他模块的关系
+ * x86_64_instruction.hpp 通过不同的 INSTRUCTION 宏定义反复包含本表；x86_64.cpp
+ * 只通过生成的 Opcode 和 opcode_spelling 使用结果。修改表项会同时改变枚举值
+ * 和拼写数组下标，因此必须保持各处包含顺序完全一致。
+ *
+ * @par 设计约束
+ * - INSTRUCTION 行的顺序、name/str/form 三个字段的 token 都属于接口；表内不要
+ *   加入宏续行或函数体，注释不应改变任何表项。
+ * - 新增操作码前先确认 MInst 的 OperandMode 能表达其操作数形状；Pending 只
+ *   登记拼写，不生成工厂。
+ * - 有符号/无符号、32/64 位指令成对登记；具体选择由 x86_64::emit_inst 根据
+ *   IRIntType 决定，本表不记录语义。
+ */
+
 // INSTRUCTION(操作码及工厂名, 汇编拼写, 操作数形式)
-// Mov 另有立即数重载。Pending 只登记操作码，等标签和内存操作数有表示后再开放工厂。
-INSTRUCTION(Mov,   "mov",   RegReg)
+// Mov 另有立即数以及 RegMem/MemReg 内存重载。Pending 只登记操作码和拼写、不生成
+// 工厂；Lea/Call 当前尚未接入发射路径（标签与内存操作数已由 Label/RegMem/MemReg 表示）。
+INSTRUCTION(Mov,   "mov",   RegReg)   // 目标 <- 源；另有立即数/内存形式的重载
 INSTRUCTION(Add,   "add",   RegReg)
-INSTRUCTION(Sub,   "sub",   RegReg)
-INSTRUCTION(Imul,  "imul",  RegReg)
-INSTRUCTION(Div,   "div",   Reg)
-INSTRUCTION(Cqo,   "cqo",   None)
-INSTRUCTION(Cdq,   "cdq",   None)
-INSTRUCTION(Cdqe,  "cdqe",  None)
-INSTRUCTION(Idiv,  "idiv",  Reg)
+INSTRUCTION(Sub,   "sub",   RegReg)   // IR 减法；prologue 的 sub rsp 使用另有立即数重载
+INSTRUCTION(Imul,  "imul",  RegReg)   // 双操作数有符号乘；低半位结果对无符号也相同
+INSTRUCTION(Div,   "div",   Reg)      // 无符号除法：RDX:RAX 或 EDX:EAX 除以操作数
+INSTRUCTION(Cqo,   "cqo",   None)     // RAX 符号扩展为 RDX:RAX（64 位有符号除法前）
+INSTRUCTION(Cdq,   "cdq",   None)     // EAX 符号扩展为 EDX:EAX（32 位有符号除法前）
+INSTRUCTION(Cdqe,  "cdqe",  None)     // EAX 符号扩展为 RAX（I32 结果恢复 64 位规范值）
+INSTRUCTION(Idiv,  "idiv",  Reg)      // 有符号除法：商在 RAX/EAX，余数在 RDX/EDX
 INSTRUCTION(Neg,   "neg",   Reg)
 INSTRUCTION(Not,   "not",   Reg)
-INSTRUCTION(Test,  "test",  RegReg)
-INSTRUCTION(Sete,  "sete",  Reg)
-INSTRUCTION(Movzx, "movzx", RegReg)
+INSTRUCTION(Test,  "test",  RegReg)   // 按位与并更新标志，不写回目标；用于零值判断
+INSTRUCTION(Sete,  "sete",  Reg)      // 等于 / ZF=1
+INSTRUCTION(Movzx, "movzx", RegReg)   // 零扩展到目标宽度（比较和逻辑非的结果）
 INSTRUCTION(Push,  "push",  Reg)
 INSTRUCTION(Pop,   "pop",   Reg)
 INSTRUCTION(Ret,   "ret",   None)
-INSTRUCTION(Setb,  "setb",  Reg)
-INSTRUCTION(Setbe, "setbe", Reg)
-INSTRUCTION(Seta,  "seta",  Reg)
-INSTRUCTION(Setae, "setae", Reg)
+INSTRUCTION(Setb,  "setb",  Reg)      // 无符号低于 (<)
+INSTRUCTION(Setbe, "setbe", Reg)      // 无符号低于等于 (<=)
+INSTRUCTION(Seta,  "seta",  Reg)      // 无符号高于 (>)
+INSTRUCTION(Setae, "setae", Reg)      // 无符号高于等于 (>=)
 
-INSTRUCTION(Cmp,   "cmp",   RegReg)
+// 比较与条件设置：Cmp 按操作数宽度比较并置标志，随后由 Setcc 读取标志。
+INSTRUCTION(Cmp,   "cmp",   RegReg)   // 目标 - 源，只更新标志
 INSTRUCTION(Setne, "setne", Reg)  // !=
-INSTRUCTION(Setl,  "setl",  Reg)  // <
-INSTRUCTION(Setle, "setle", Reg)  // <=
-INSTRUCTION(Setg,  "setg",  Reg)  // >
-INSTRUCTION(Setge, "setge", Reg)  // >=
+INSTRUCTION(Setl,  "setl",  Reg)  // <（有符号）
+INSTRUCTION(Setle, "setle", Reg)  // <=（有符号）
+INSTRUCTION(Setg,  "setg",  Reg)  // >（有符号）
+INSTRUCTION(Setge, "setge", Reg)  // >=（有符号）
 
 INSTRUCTION(And,   "and",   RegReg)  // &
 INSTRUCTION(Or,    "or",    RegReg)  // |
-INSTRUCTION(Xor,   "xor",   RegReg)  // ^（也常用于 xor eax, eax 清零）
-INSTRUCTION(Shl,   "shl",   Shift)  // <<
+INSTRUCTION(Xor,   "xor",   RegReg)  // ^（也用于 xor edx, edx 清零无符号除法高半部）
+INSTRUCTION(Shl,   "shl",   Shift)  // <<（Shift 工厂把移位量固定在 cl）
 INSTRUCTION(Sar,   "sar",   Shift)  // >>（有符号算术右移，移位寄存器固定用 cl）
 INSTRUCTION(Shr,   "shr",   Shift)  // >>（无符号逻辑右移）
 
+// 控制流：当前 IR 的 Jmp/BrZero 由 x86_64::emit_inst 选择 Jmp/Je；Jne 已登记但发射路径未使用。
 INSTRUCTION(Jmp,   "jmp",   Label)  // 无条件跳转
 INSTRUCTION(Je,    "je",    Label)  // 等于 / 结果为 0 时跳转（等价于 jz）
 INSTRUCTION(Jne,   "jne",   Label)  // 不等于 / 结果非 0 时跳转（等价于 jnz）
 
-INSTRUCTION(Lea,   "lea",   Pending)  // 取局部变量/全局变量地址（如 lea rax, [rbp - 8]）
-INSTRUCTION(Call,  "call",  Pending)  // 函数调用
+INSTRUCTION(Lea,   "lea",   Pending)  // 取地址（如 lea rax, [rbp - 8]）；Pending，尚未发射
+INSTRUCTION(Call,  "call",  Pending)  // 函数调用；Pending，当前 IR/发射路径尚未实现调用
 INSTRUCTION(Leave, "leave", None)  // 等价于 mov rsp, rbp; pop rbp（函数尾声）
-INSTRUCTION(Movsx, "movsx", RegReg)  // 有符号扩展（char/short/int 转 long，如 movsxd）
+INSTRUCTION(Movsx, "movsx", RegReg)  // 有符号扩展（如 int 转 long）；当前发射路径尚未使用

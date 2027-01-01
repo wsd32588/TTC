@@ -1,3 +1,26 @@
+/**
+ * @file itanium_type.def
+ * @brief Itanium C++ ABI 内置类型的单字符编码表（X-macro）。
+ *
+ * 每行 ABI_TYPE(ast 内置类型标识符, 编码字符) 由 src/abi/mangle.cpp 展开为
+ * switch 分支；编码遵循 Itanium C++ ABI 的 <built-in-type> 规则。
+ *
+ * @par 数据所有权
+ * 纯编译期文本表，没有存储和所有者；由包含者定义并在展开后取消 ABI_TYPE 宏。
+ *
+ * @par 与其他模块的关系
+ * mangle.cpp 的 append_type 是唯一包含者；ast/builtin_type.def 决定可用的
+ * TypeId 集合；test/builtin_type.cpp 按内置类型顺序核对编码结果。
+ *
+ * @par 设计约束
+ * - 表必须覆盖 ast/builtin_type.def 当前登记的全部 14 个内置类型；缺少某项时
+ *   append_type 会落入 default 并返回 operation_not_supported，而不是编译期报错。
+ * - 顺序不影响结果，因为 mangle.cpp 按类型标识符生成 switch 分支；重复的编码
+ *   字符不会让 switch 报错，却会让两个类型产生相同的名称修饰。
+ * - long 与 long long 在 LP64 上同为 8 字节但分别编码为 l 与 x；类型由 TypeId
+ *   区分，不能仅按宽度合并。此表不含 bool、wchar_t、long double、__int128 等
+ *   TTC 尚未登记的内置类型。
+ */
 ABI_TYPE(int_type,           'i')
 ABI_TYPE(void_type,          'v')
 ABI_TYPE(char_type,          'c')
